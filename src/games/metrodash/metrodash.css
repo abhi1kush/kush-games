@@ -78,3 +78,5 @@
   .metro-dash__overlay .metro-dash__share { display: none; }
   .metro-dash__overlay { gap: 3px; padding: 4px 8px; }
 }
+/* the overlay is its own scroll box; without this a phone treats a swipe on it as a scroll and cancels the gesture */
+.metro-dash__overlay, .metro-dash__overlay * { touch-action: none; }

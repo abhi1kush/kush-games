@@ -28,6 +28,9 @@ export default function MetroDashScreen() {
 }
 
 type Move = 'left' | 'right' | 'up' | 'down';
+/** A keyup then keydown of the same key closer than this is the system's fake auto-repeat, not a second press. */
+const FAKE_REPEAT_GAP_MS = 30;
+
 function moveForKey(key: string): Move | null {
   switch (key) {
     case 'arrowleft': case 'a': return 'left';
@@ -308,13 +311,21 @@ function MetroDashGame({ memory }: { memory: WebAssembly.Memory }) {
   }, []);
 
   useEffect(() => {
+    // One physical press = one move. Holding a key never repeats: event.repeat is ignored, and so is a keydown for a key
+    // that is still held (no keyup yet) or that comes back within a few ms of its keyup (some systems fake auto-repeat
+    // that way). Two real taps, however quick, still move twice.
+    const heldKeys = new Set<string>();
+    const releasedAt = new Map<string, number>();
     const handleDown = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       const key = event.key.toLowerCase();
       const direction = moveForKey(key);
       if (direction) {
         event.preventDefault();
-        if (!event.repeat) move(direction); // one press, one move: holding a key never repeats a lane switch
+        const code = event.code || key;
+        const isFreshPress = !event.repeat && !heldKeys.has(code) && performance.now() - (releasedAt.get(code) ?? -1e9) > FAKE_REPEAT_GAP_MS;
+        heldKeys.add(code);
+        if (isFreshPress) move(direction);
       } else if (key === 'enter' && !event.repeat) {
         if ((event.target as HTMLElement | null)?.closest?.('button')) return; // Enter on a focused button clicks it
         event.preventDefault();
@@ -322,55 +333,69 @@ function MetroDashGame({ memory }: { memory: WebAssembly.Memory }) {
       } else if (key === 'p' && !event.repeat) { if (isPausedRef.current) resume(); else pause(); }
       else if (key === 'm' && !event.repeat) toggleMute();
     };
+    const handleUp = (event: KeyboardEvent) => {
+      const code = event.code || event.key.toLowerCase();
+      if (heldKeys.delete(code)) releasedAt.set(code, performance.now());
+    };
+    const forgetKeys = () => heldKeys.clear(); // a key released while the window was in the background
     window.addEventListener('keydown', handleDown);
-    return () => window.removeEventListener('keydown', handleDown);
+    window.addEventListener('keyup', handleUp);
+    window.addEventListener('blur', forgetKeys);
+    return () => {
+      window.removeEventListener('keydown', handleDown);
+      window.removeEventListener('keyup', handleUp);
+      window.removeEventListener('blur', forgetKeys);
+    };
   }, [move, pause, resume, toggleMute]);
 
-  // Swipes anywhere in the game: a short, quick drag is enough, and it fires as soon as it passes the threshold
-  // (no need to lift the finger). Keep dragging another way for a second move in the same touch.
+  // Swipes anywhere in the game (finger, mouse or trackpad drag; pointer events only, so a touch is never handled twice).
+  // One gesture = one move: it fires as soon as the drag passes the threshold (no need to lift the finger), then the
+  // gesture is spent until the finger or button comes up, however far it keeps going. A second lane needs a second swipe.
+  // Only the first finger counts; a quick flick that never reached the threshold still counts on release.
   useEffect(() => {
     const root = rootRef.current!;
     let gesture: { pointer: number; startX: number; startY: number; startTime: number; fired: boolean } | null = null;
     const threshold = () => {
       const box = stageRef.current?.getBoundingClientRect();
-      return Math.max(14, Math.min(34, Math.min(box?.width ?? 400, box?.height ?? 400) * 0.045));
+      return Math.max(18, Math.min(40, Math.min(box?.width ?? 400, box?.height ?? 400) * 0.06));
     };
     const fire = (dx: number, dy: number) => {
       move(Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : (dy < 0 ? 'up' : 'down'));
     };
     const handleDown = (event: PointerEvent) => {
+      if (gesture && event.pointerType !== 'mouse') return; // a second finger while one is down: ignored
+      if (!event.isPrimary) return;
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
       if ((event.target as HTMLElement).closest('button, a, [data-no-swipe]')) return;
       gesture = { pointer: event.pointerId, startX: event.clientX, startY: event.clientY, startTime: performance.now(), fired: false };
     };
     const handleMove = (event: PointerEvent) => {
       if (!gesture || gesture.pointer !== event.pointerId) return;
-      if (event.pointerType === 'mouse' && event.buttons === 0) { gesture = null; return; }
+      if (event.pointerType === 'mouse' && event.buttons === 0) { gesture = null; return; } // button released outside the page
+      if (event.cancelable) event.preventDefault();
+      if (gesture.fired) return; // this gesture already made its move
       const dx = event.clientX - gesture.startX, dy = event.clientY - gesture.startY;
       if (Math.max(Math.abs(dx), Math.abs(dy)) < threshold()) return;
-      if (event.cancelable) event.preventDefault();
-      fire(dx, dy);
       gesture.fired = true;
-      gesture.startX = event.clientX;
-      gesture.startY = event.clientY;
-      gesture.startTime = performance.now();
+      fire(dx, dy);
     };
     const handleUp = (event: PointerEvent) => {
       if (!gesture || gesture.pointer !== event.pointerId) return;
       const dx = event.clientX - gesture.startX, dy = event.clientY - gesture.startY;
-      // a quick little flick that never reached the threshold still counts
       if (!gesture.fired && Math.max(Math.abs(dx), Math.abs(dy)) >= threshold() * 0.55 && performance.now() - gesture.startTime < 250) fire(dx, dy);
       gesture = null;
     };
     const handleCancel = () => { gesture = null; };
     root.addEventListener('pointerdown', handleDown, { passive: true });
     root.addEventListener('pointermove', handleMove, { passive: false });
-    root.addEventListener('pointerup', handleUp, { passive: true });
-    root.addEventListener('pointercancel', handleCancel, { passive: true });
+    // the end of a gesture is heard on the window, so letting go outside the game still ends it
+    window.addEventListener('pointerup', handleUp, { passive: true });
+    window.addEventListener('pointercancel', handleCancel, { passive: true });
     return () => {
       root.removeEventListener('pointerdown', handleDown);
       root.removeEventListener('pointermove', handleMove);
-      root.removeEventListener('pointerup', handleUp);
-      root.removeEventListener('pointercancel', handleCancel);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleCancel);
     };
   }, [move]);
 

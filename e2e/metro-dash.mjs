@@ -1,5 +1,6 @@
 // Metro Dash smoke test: hub card (wasm not loaded on the hub), lazy wasm load, the start screen and controls card, lane
-// changes with keys and mouse swipes (one press = one lane, snapped fast), a jump clearing a low barrier, a roll under a high
+// changes with keys and mouse swipes (one press or drag = one lane even when held or dragged far, auto-repeat ignored,
+// two quick taps = two lanes, snapped fast), a jump clearing a low barrier, a roll under a high
 // barrier, coins, power-ups (magnet, super sneakers, 2×, hoverboard saving a crash), a side stumble then caught, a head-on
 // crash → game over → Play again, pause (with the controls card), mute, a run restored paused through a reload, both hub
 // themes, phone portrait and landscape (touch swipes, no overflow), frame times (also at 4× CPU slowdown), and a look-ahead
@@ -170,6 +171,46 @@ try {
   await page.mouse.up();
   await page.waitForTimeout(250);
   check((await state(page)).lane === 1, 'a short mouse swipe right switches lane');
+  // one physical press or drag = exactly one lane, however long it lasts
+  await freshRun(page);
+  await page.keyboard.down('ArrowLeft');
+  for (let repeat = 0; repeat < 10; repeat++) { await page.waitForTimeout(35); await page.keyboard.down('ArrowLeft'); } // auto-repeat keydowns (repeat: true)
+  await page.keyboard.up('ArrowLeft');
+  await page.waitForTimeout(250);
+  check((await state(page)).lane === 0, 'holding ← with auto-repeat moves exactly one lane');
+  await page.evaluate(async () => { // the keyup/keydown pairs some systems send for a held key (repeat: false)
+    const send = type => window.dispatchEvent(new KeyboardEvent(type, { key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true }));
+    send('keydown');
+    for (let repeat = 0; repeat < 8; repeat++) { await new Promise(resolve => setTimeout(resolve, 33)); send('keyup'); send('keydown'); }
+    send('keyup');
+  });
+  await page.waitForTimeout(250);
+  check((await state(page)).lane === 1, 'a held → whose repeats arrive as keyup+keydown pairs still moves exactly one lane');
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForTimeout(250);
+  await page.mouse.move(centre.x - 200, centre.y);
+  await page.mouse.down();
+  await page.mouse.move(centre.x + 250, centre.y, { steps: 45 });
+  await page.waitForTimeout(100);
+  await page.mouse.up();
+  await page.waitForTimeout(250);
+  check((await state(page)).lane === 1, 'one long mouse/trackpad drag (450 px, 45 moves) from the left lane moves exactly one lane');
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForTimeout(250);
+  await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(40);
+  await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(300);
+  check((await state(page)).lane === 2, 'two quick separate taps (40 ms apart) move two lanes');
+  await page.mouse.move(centre.x, centre.y);
+  await page.mouse.down();
+  await page.mouse.move(centre.x - 60, centre.y, { steps: 4 });
+  await page.mouse.up();
+  await page.mouse.down();
+  await page.mouse.move(centre.x - 120, centre.y, { steps: 4 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  check((await state(page)).lane === 0, 'two quick separate mouse swipes move two lanes');
 
   // ---------- jump over a low barrier ----------
   await freshRun(page);
@@ -357,6 +398,15 @@ try {
     await swipe(cdp, middle.x, middle.y, 36, 2);
     await phonePage.waitForTimeout(300);
     check((await state(phonePage)).lane === 2, `${label}: two quick swipes right go two lanes`);
+    // one long finger swipe with many touchmove events = exactly one lane
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + box.width * 0.85, y: middle.y }] });
+    for (let step = 1; step <= 30; step++) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: box.x + box.width * (0.85 - 0.7 * step / 30), y: middle.y + step * 0.3 }] });
+    }
+    await phonePage.waitForTimeout(80);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await phonePage.waitForTimeout(300);
+    check((await state(phonePage)).lane === 1, `${label}: one long swipe left across the screen (30 touch moves) moves exactly one lane`);
     await swipe(cdp, middle.x, middle.y, 3, -36);
     check(await peak(phonePage, 'game.player_y()', 400) > 1, `${label}: a swipe up jumps`);
     await phonePage.waitForTimeout(500);
