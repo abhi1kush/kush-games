@@ -1,7 +1,7 @@
 // Metro Dash smoke test: hub card (wasm not loaded on the hub), lazy wasm load, the start screen and controls card, lane
 // changes with keys and mouse swipes (one press or drag = one lane even when held or dragged far, auto-repeat ignored,
 // two quick taps = two lanes, snapped fast), a jump clearing a low barrier, a roll under a high
-// barrier, coins, power-ups (magnet, super sneakers, 2×, hoverboard saving a crash), a side stumble then caught, a head-on
+// barrier, coins (and coins on train roofs drawn above the coach), power-ups (magnet, super sneakers, 2×, hoverboard saving a crash), a side stumble then caught, a head-on
 // crash → game over → Play again, pause (with the controls card), mute, a run restored paused through a reload, both hub
 // themes, phone portrait and landscape (touch swipes, no overflow), frame times (also at 4× CPU slowdown), and a look-ahead
 // bot running 150 s on several seeds without crashing (the track always leaves an open path).
@@ -239,6 +239,33 @@ try {
   await freshRun(page);
   await game(page, 'game.debug_spawn(4, 1, 12, 0, 0)');
   check(await waitFor(async () => await phaseOf(page) !== Phase.playing, 3000), 'running into a high barrier standing up ends the run');
+
+  // ---------- coins on a train roof float above it (drawn after the coach, not buried in it) ----------
+  await freshRun(page);
+  await game(page, 'game.debug_spawn(0, 1, 12, 0, 52); for (let index = 0; index < 14; index++) game.debug_spawn(6, 1, 15 + index * 2.6, 3.9, 0)');
+  await page.waitForTimeout(120);
+  await page.keyboard.press('p');
+  const roofCoins = await page.evaluate(() => {
+    const { render, scene } = window.__metroTest;
+    const buffer = render();
+    const canvas = document.querySelector('[data-testid="metro-canvas"]');
+    const context = canvas.getContext('2d');
+    let shown = 0, total = 0;
+    for (let index = 0; index < buffer[22]; index++) { // RenderSlot.entityCount, entities from 32, stride 8
+      const base = 32 + index * 8;
+      if (buffer[base] !== 6 || buffer[base + 2] < 3 || buffer[base + 3] < 4 || buffer[base + 3] > 45) continue;
+      total++;
+      const [x, y] = scene().project(buffer[base + 1], buffer[base + 2], buffer[base + 3]);
+      const pixels = context.getImageData(Math.round(x) - 2, Math.round(y) - 2, 5, 5).data;
+      let gold = false;
+      for (let i = 0; i < pixels.length; i += 4) if (pixels[i] > 190 && pixels[i + 1] > 120 && pixels[i + 2] < 120 && pixels[i] - pixels[i + 2] > 110) gold = true;
+      if (gold) shown++;
+    }
+    return { shown, total };
+  });
+  check(roofCoins.total >= 8 && roofCoins.shown >= roofCoins.total - 1, `coins along a train roof are drawn on top of the coach (${roofCoins.shown} of ${roofCoins.total} visible)`);
+  await shot(page, 'roof-coins.png');
+  await page.keyboard.press('p');
 
   // ---------- coins ----------
   await freshRun(page);

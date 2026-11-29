@@ -51,6 +51,8 @@ export interface Scene {
   cameraLift: number;
   shake: number;
   sortKeys: Float32Array;
+  /** Per entity: the roof or ramp height under a floating pickup, or -1. */
+  surfaceUnder: Float32Array;
   sortOrder: Int16Array;
   particles: Float32Array;
   particleCount: number;
@@ -61,6 +63,8 @@ export interface Scene {
   runnerRight: number;
   runnerTop: number;
   runnerBottom: number;
+  /** where a world point lands on the canvas with last frame's camera (pixels), for tests */
+  project: (x: number, y: number, z: number) => [number, number];
 }
 
 /** The view for a canvas size: focal length (pixels per metre at 1 m), camera height and horizon line. The three lanes
@@ -86,8 +90,8 @@ export function createScene(context: CanvasRenderingContext2D, width: number, he
     groundGradient, hazeGradient,
     trainRamps: TRAIN_COLORS.map(color => ({ body: fogRamp(color), side: fogRamp(color, 0.86), dark: fogRamp(color, 0.62), roof: fogRamp([Math.min(255, color[0] * 0.55 + 112), Math.min(255, color[1] * 0.55 + 112), Math.min(255, color[2] * 0.55 + 112)]) })),
     buildingRamps: BUILDING_COLORS.map(color => ({ wall: fogRamp(color, 0.92, 0.85), end: fogRamp(color, 1.04, 0.85) })),
-    cameraX: 0, cameraLift: 0, shake: 0,
-    sortKeys: new Float32Array(MAX_ENTITIES + 2), sortOrder: new Int16Array(MAX_ENTITIES + 2),
+    cameraX: 0, cameraLift: 0, shake: 0, project: (x: number, y: number, z: number) => [screenX(x, z), screenY(y, z)],
+    sortKeys: new Float32Array(MAX_ENTITIES + 2), surfaceUnder: new Float32Array(MAX_ENTITIES), sortOrder: new Int16Array(MAX_ENTITIES + 2),
     particles: new Float32Array(PARTICLE_CAPACITY * PARTICLE_STRIDE), particleCount: 0,
     popups: [], lastTime: 0,
     runnerLeft: 0, runnerRight: 0, runnerTop: 0, runnerBottom: 0,
@@ -320,6 +324,30 @@ function drawObjects(scene: Scene, render: Float32Array, time: number) {
     sortOrder[size] = index;
     size++;
   }
+  // Coins and power-ups over a train roof or a ramp belong on top of it. A train's key is its front end, so a coin
+  // halfway along the roof would sort as farther away and be painted over by the coach: draw it just after the train.
+  const { surfaceUnder } = scene;
+  const objectCount = size;
+  for (let i = 0; i < objectCount; i++) {
+    const base = RenderSlot.entities + sortOrder[i] * RenderSlot.entityStride;
+    surfaceUnder[sortOrder[i]] = -1;
+    if (render[base + EntityField.kind] < EntityKind.Coin) continue;
+    const y = render[base + EntityField.y];
+    if (y < 1) continue;
+    const x = render[base + EntityField.x];
+    const z = render[base + EntityField.near];
+    for (let j = 0; j < objectCount; j++) {
+      const other = RenderSlot.entities + sortOrder[j] * RenderSlot.entityStride;
+      const kind = render[other + EntityField.kind];
+      if (kind > EntityKind.Ramp || Math.abs(render[other + EntityField.x] - x) > 1.3) continue;
+      const near = render[other + EntityField.near], far = render[other + EntityField.far];
+      if (z < near - 0.4 || z > far + 0.4) continue;
+      const top = kind === EntityKind.Ramp ? TRAIN_HEIGHT * Math.min(1, Math.max(0, (z - near) / Math.max(0.1, far - near))) : TRAIN_HEIGHT;
+      if (y < top - 0.2) continue; // inside or under it (a coin in a tunnel of trains, say): normal order
+      surfaceUnder[sortOrder[i]] = top;
+      sortKeys[i] = Math.min(sortKeys[i], sortKeys[j] - 0.001);
+    }
+  }
   sortKeys[size] = 0; sortOrder[size] = RUNNER; size++;
   const chaserGap = render[RenderSlot.chaserGap];
   if (chaserGap < CAMERA_BACK - 0.6) { sortKeys[size] = -chaserGap; sortOrder[size] = CHASER; size++; }
@@ -336,6 +364,17 @@ function drawObjects(scene: Scene, render: Float32Array, time: number) {
     else if (index === CHASER) drawChaser(scene, render, time);
     else drawEntity(scene, render, RenderSlot.entities + index * RenderSlot.entityStride, time);
   }
+}
+
+/** A soft shadow on the roof (or ramp) under a pickup floating over it, so it reads as above the coach, not in it. */
+function drawRoofShadow(scene: Scene, base: number, x: number, near: number, radius: number) {
+  const top = scene.surfaceUnder[(base - RenderSlot.entities) / RenderSlot.entityStride];
+  if (!(top >= 0)) return;
+  const { context } = scene;
+  context.fillStyle = 'rgba(70,60,110,0.22)';
+  context.beginPath();
+  context.ellipse(screenX(x, near), screenY(top + 0.01, near), radius, radius * 0.32, 0, 0, Math.PI * 2);
+  context.fill();
 }
 
 function drawEntity(scene: Scene, render: Float32Array, base: number, time: number) {
@@ -361,6 +400,7 @@ function drawEntity(scene: Scene, render: Float32Array, base: number, time: numb
       const spin = Math.cos(time * 5 + near * 0.35);
       const coinSize = 0.62 * scale;
       const coinWidth = Math.max(coinSize * 0.18, coinSize * Math.abs(spin));
+      drawRoofShadow(scene, base, x, near, coinSize * 0.42);
       context.drawImage(scene.sprites.coin, screenX(x, near) - coinWidth / 2, screenY(y, near) - coinSize / 2, coinWidth, coinSize);
       break;
     }
@@ -371,6 +411,7 @@ function drawEntity(scene: Scene, render: Float32Array, base: number, time: numb
       const scale = scaleAt(near);
       const bob = Math.sin(time * 3 + near) * 0.12;
       const spriteSize = 1.15 * scale;
+      drawRoofShadow(scene, base, x, near, spriteSize * 0.36);
       context.drawImage(sprite, screenX(x, near) - spriteSize / 2, screenY(y + bob, near) - spriteSize / 2, spriteSize, spriteSize);
     }
   }
