@@ -1,4 +1,5 @@
-// Metro Dash smoke test: hub card (wasm not loaded on the hub), lazy wasm load, the start screen and controls card, lane
+// Metro Dash smoke test: hub card (wasm not loaded on the hub), lazy wasm load, the night look (dark overall, warm lamp
+// pools and lamp-lit objects measurably brighter than between lamps), the start screen and controls card, lane
 // changes with keys and mouse swipes (one press or drag = one lane even when held or dragged far, auto-repeat ignored,
 // two quick taps = two lanes, snapped fast), a jump clearing a low barrier, a roll under a high
 // barrier, coins (and coins on train roofs drawn above the coach), power-ups (magnet, super sneakers, 2×, hoverboard saving a crash), a side stumble then caught, a head-on
@@ -245,6 +246,8 @@ try {
   await game(page, 'game.debug_spawn(0, 1, 12, 0, 52); for (let index = 0; index < 14; index++) game.debug_spawn(6, 1, 15 + index * 2.6, 3.9, 0)');
   await page.waitForTimeout(120);
   await page.keyboard.press('p');
+  await waitFor(async () => await page.getByTestId('metro-dash').getAttribute('data-paused') === 'true', 1000);
+  await page.waitForTimeout(100); // the paused frame is on the canvas
   const roofCoins = await page.evaluate(() => {
     const { render, scene } = window.__metroTest;
     const buffer = render();
@@ -265,6 +268,63 @@ try {
   });
   check(roofCoins.total >= 8 && roofCoins.shown >= roofCoins.total - 1, `coins along a train roof are drawn on top of the coach (${roofCoins.shown} of ${roofCoins.total} visible)`);
   await shot(page, 'roof-coins.png');
+  await page.keyboard.press('p');
+
+  // ---------- night lighting: dark overall, warm pools under the street lamps, objects lit by the lamps ----------
+  // two low barriers in the middle lane, one under a lamp and one halfway between two lamps (lamps and barriers both
+  // stay put on the ground, so they keep lining up); pause, then measure from where the lamps are drawn in that frame
+  let lighting = null;
+  for (let attempt = 0; attempt < 3 && !lighting?.aligned; attempt++) {
+    await freshRun(page);
+    await page.evaluate(() => {
+      const { game, scene } = window.__metroTest;
+      let lampZ = scene().firstLampZ;
+      while (lampZ < 14) lampZ += 16;
+      game.debug_spawn(3, 1, lampZ, 0, 0);
+      game.debug_spawn(3, 1, lampZ + 8, 0, 0);
+    });
+    await page.waitForTimeout(100);
+    await page.keyboard.press('p');
+    await waitFor(async () => await page.getByTestId('metro-dash').getAttribute('data-paused') === 'true', 1000);
+    await page.waitForTimeout(100);
+    await page.evaluate(() => document.querySelector('[data-testid="metro-overlay"]').style.visibility = 'hidden');
+    lighting = await page.evaluate(() => {
+      const { render, scene } = window.__metroTest;
+      const buffer = render();
+      const canvas = document.querySelector('[data-testid="metro-canvas"]');
+      const context = canvas.getContext('2d');
+      const luminance = (x, y, z) => {
+        const [px, py] = scene().project(x, y, z);
+        const pixels = context.getImageData(Math.round(px) - 3, Math.round(py) - 3, 7, 7).data;
+        let sum = 0;
+        for (let i = 0; i < pixels.length; i += 4) sum += 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
+        return sum / (pixels.length / 4);
+      };
+      const all = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      let total = 0, count = 0;
+      for (let i = 0; i < all.length; i += 4 * 17) { total += 0.2126 * all[i] + 0.7152 * all[i + 1] + 0.0722 * all[i + 2]; count++; }
+      let lamp = scene().firstLampZ;
+      while (lamp < 10) lamp += 16;
+      const barriers = [];
+      for (let index = 0; index < buffer[22]; index++) if (buffer[32 + index * 8] === 3) barriers.push(buffer[32 + index * 8 + 3]);
+      barriers.sort((a, b) => a - b);
+      const aligned = barriers.length === 2 && Math.abs(barriers[0] - lamp) < 0.6;
+      return {
+        aligned, lamp, barriers,
+        average: total / count,
+        poolLeft: luminance(-5.6, 0.35, lamp), gapLeft: luminance(-5.6, 0.35, lamp + 8),
+        poolRight: luminance(5.6, 0.35, lamp), gapRight: luminance(5.6, 0.35, lamp + 8),
+        litBoard: aligned ? luminance(-0.96, 0.72, barriers[0]) : 0, darkBoard: aligned ? luminance(-0.96, 0.72, barriers[1]) : 0,
+      };
+    });
+    await page.evaluate(() => document.querySelector('[data-testid="metro-overlay"]').style.visibility = '');
+    if (!lighting.aligned) await page.keyboard.press('p');
+  }
+  const fixed = value => value.toFixed(0);
+  check(lighting.average < 105, `a night scene: dark overall (average brightness ${fixed(lighting.average)} of 255)`);
+  check(lighting.poolLeft > lighting.gapLeft * 1.25 && lighting.poolRight > lighting.gapRight * 1.25,
+    `warm pools under the street lamps: platform ${fixed(lighting.poolLeft)}/${fixed(lighting.poolRight)} under a lamp vs ${fixed(lighting.gapLeft)}/${fixed(lighting.gapRight)} between lamps`);
+  check(lighting.litBoard > lighting.darkBoard * 1.25, `a barrier under a lamp is lit brighter than one between lamps (${fixed(lighting.litBoard)} vs ${fixed(lighting.darkBoard)})`);
   await page.keyboard.press('p');
 
   // ---------- coins ----------

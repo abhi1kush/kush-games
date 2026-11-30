@@ -3,10 +3,12 @@
  * 2D canvas. A point (x, y, z) — z metres ahead of the runner — lands on screen at
  * (centre + (x − cameraX)·focal/(z + CAMERA_BACK), horizon + (cameraY − y)·focal/(z + CAMERA_BACK)).
  * The camera never rotates; it only slides a little sideways after the runner and rises onto train roofs with them.
- * Drawn back to front: sky, ground, ballast, sleepers and rails, platforms and buildings, then trains, barriers,
- * coins, power-ups, the runner and the chaser sorted by distance, then particles, pop-ups and speed lines.
+ * Drawn back to front: the night sky, ground, ballast, sleepers and rails, pools of lamp light, buildings, the lamps,
+ * then trains, barriers, coins, power-ups, the runner and the chaser sorted by distance, then particles, pop-ups and
+ * speed lines. Lighting: street lamps every LAMP_SPACING metres on both platforms light whatever is near them (see
+ * `lampLight`); everything else gets dim, cool moonlight. Glows are added with the 'lighter' blend.
  */
-import { BUILDING_COLORS, createSky, FOG_LEVELS, fogRamp, PALETTE, rgb, type RGB, type Sprites, TRAIN_COLORS } from './art';
+import { BUILDING_COLORS, createHaze, createSky, FOG_LEVELS, LIGHT_LEVELS, litRamp, PALETTE, type RGB, type Sprites, TRAIN_COLORS } from './art';
 import {
   CrashReason, EntityField, EntityKind, HIGH_BARRIER_BOTTOM, LANE_WIDTH, LOW_BARRIER_HEIGHT, MAX_ENTITIES, Motion, Phase, RenderSlot, SCENERY_BLOCK,
   SIGN_BOTTOM, SIGN_TOP, TRAIN_HALF_WIDTH, TRAIN_HEIGHT, CAR_LENGTH,
@@ -26,11 +28,24 @@ const PLATFORM_HEIGHT = 0.35;
 const BUILDING_INNER = 8.2;
 const BUILDING_LENGTH = 16;
 const BUILDINGS_PER_BLOCK = SCENERY_BLOCK / BUILDING_LENGTH;
-const POLE_SPACING = 24;
+/** Street lamps on both platforms, every 16 m (a divisor of SCENERY_BLOCK, so they scroll seamlessly). */
+export const LAMP_SPACING = 16;
+/** The bulb hangs on an arm over the outer lane, 5.25 m up. */
+export const LAMP_X = 3.45;
+const LAMP_HEIGHT = 5.25;
+/** 2σ² of the lamp light's fall-off along the ground (σ = 3.6 m): bright pools, darker between lamps. */
+const LIGHT_REACH = 2 * 3.6 * 3.6;
+const FACE_TOP = 1, FACE_FRONT = 0.82, FACE_SIDE = 0.64;
 const PARTICLE_CAPACITY = 72;
 const PARTICLE_STRIDE = 7; // x, y, vx, vy, age, life, kind
 const POPUP_CAPACITY = 6;
 const SKY_MARGIN = 60;
+
+/** Props, lit like the trains. */
+const PROP_COLORS = {
+  pole: [150, 160, 182], white: [250, 244, 234], coral: [241, 154, 138], yellow: [244, 207, 111], navy: [95, 113, 146], teal: [95, 181, 160],
+  rampTop: [227, 178, 124], rampSide: [185, 135, 90], rampStripe: [255, 246, 226],
+} satisfies Record<string, RGB>;
 
 export interface Popup { text: string; x: number; y: number; age: number; life: number; size: number; color: string }
 
@@ -43,10 +58,13 @@ export interface Scene {
   cameraHeight: number;
   sprites: Sprites;
   sky: HTMLCanvasElement;
-  groundGradient: CanvasGradient;
-  hazeGradient: CanvasGradient;
+  haze: HTMLCanvasElement;
   trainRamps: { body: string[]; side: string[]; dark: string[]; roof: string[] }[];
   buildingRamps: { wall: string[]; end: string[] }[];
+  /** lit ramps for barriers, signs and ramps */
+  props: Record<keyof typeof PROP_COLORS, string[]>;
+  /** the first lamp's distance ahead last frame (lamps are every LAMP_SPACING metres from there), for tests */
+  firstLampZ: number;
   cameraX: number;
   cameraLift: number;
   shake: number;
@@ -80,16 +98,15 @@ export function viewGeometry(width: number, height: number) {
 
 export function createScene(context: CanvasRenderingContext2D, width: number, height: number, sprites: Sprites): Scene {
   const { focal, cameraHeight, horizonY } = viewGeometry(width, height);
-  const groundGradient = context.createLinearGradient(0, horizonY, 0, height);
-  groundGradient.addColorStop(0, '#f3e4d4'); groundGradient.addColorStop(0.25, PALETTE.ground); groundGradient.addColorStop(1, '#e2d3bb');
-  const hazeGradient = context.createLinearGradient(0, horizonY - 2, 0, horizonY + height * 0.08);
-  hazeGradient.addColorStop(0, 'rgba(250,230,214,0.9)'); hazeGradient.addColorStop(1, 'rgba(250,230,214,0)');
   return {
     context, width, height, focal, horizonY, cameraHeight, sprites,
-    sky: createSky(width, horizonY, SKY_MARGIN),
-    groundGradient, hazeGradient,
-    trainRamps: TRAIN_COLORS.map(color => ({ body: fogRamp(color), side: fogRamp(color, 0.86), dark: fogRamp(color, 0.62), roof: fogRamp([Math.min(255, color[0] * 0.55 + 112), Math.min(255, color[1] * 0.55 + 112), Math.min(255, color[2] * 0.55 + 112)]) })),
-    buildingRamps: BUILDING_COLORS.map(color => ({ wall: fogRamp(color, 0.92, 0.85), end: fogRamp(color, 1.04, 0.85) })),
+    sky: createSky(width, horizonY, SKY_MARGIN, height),
+    haze: createHaze(width, height * 0.08 + 2),
+    trainRamps: TRAIN_COLORS.map(color => ({ body: litRamp(color), side: litRamp(color, 0.8), dark: litRamp(color, 0.5),
+      roof: litRamp([Math.min(255, color[0] * 0.55 + 112), Math.min(255, color[1] * 0.55 + 112), Math.min(255, color[2] * 0.55 + 112)], 1.05) })),
+    buildingRamps: BUILDING_COLORS.map(color => ({ wall: litRamp(color, 0.78, 0.85), end: litRamp(color, 0.92, 0.85) })),
+    props: Object.fromEntries(Object.entries(PROP_COLORS).map(([name, color]) => [name, litRamp(color)])) as Scene['props'],
+    firstLampZ: 0,
     cameraX: 0, cameraLift: 0, shake: 0, project: (x: number, y: number, z: number) => [screenX(x, z), screenY(y, z)],
     sortKeys: new Float32Array(MAX_ENTITIES + 2), surfaceUnder: new Float32Array(MAX_ENTITIES), sortOrder: new Int16Array(MAX_ENTITIES + 2),
     particles: new Float32Array(PARTICLE_CAPACITY * PARTICLE_STRIDE), particleCount: 0,
@@ -107,6 +124,28 @@ const scaleAt = (z: number) => focal / depthOf(z);
 /** Nearest z that is still in front of the camera. */
 const NEAREST_Z = NEAR - CAMERA_BACK;
 const fogLevel = (z: number) => Math.max(0, Math.min(FOG_LEVELS - 1, Math.floor(((z - 10) / (VIEW - 10)) * FOG_LEVELS * 1.1)));
+
+// ---------- lighting ----------
+/** Where the lamps are this frame: at n·LAMP_SPACING − lampOffset metres ahead. */
+let lampOffset = 0;
+/** Warm lamp light reaching a point near the ground at (x, z), 0 … 1: a gaussian pool under each of the nearest lamps
+ *  on both platforms. Bright under a lamp, dim halfway between two. */
+function lampLight(x: number, z: number) {
+  const nearest = Math.round((z + lampOffset) / LAMP_SPACING);
+  const toLeft = x + LAMP_X, toRight = x - LAMP_X;
+  const left = toLeft * toLeft, right = toRight * toRight;
+  let light = 0;
+  for (let lamp = nearest - 1; lamp <= nearest + 1; lamp++) {
+    const along = z - (lamp * LAMP_SPACING - lampOffset);
+    const alongSquared = along * along;
+    light += Math.exp(-(left + alongSquared) / LIGHT_REACH) + Math.exp(-(right + alongSquared) / LIGHT_REACH);
+  }
+  return light > 1 ? 1 : light;
+}
+/** The light level (0 … LIGHT_LEVELS − 1) of a surface at (x, z) facing `face` (tops catch the overhead lamps most). */
+const lightLevel = (x: number, z: number, face: number) => Math.min(LIGHT_LEVELS - 1, Math.round(lampLight(x, z) * face * (LIGHT_LEVELS - 1)));
+/** A colour from a lit ramp. */
+const shade = (ramp: string[], level: number, fog: number) => ramp[level * FOG_LEVELS + fog];
 
 /** A quad on a plane of constant x (a train side, a wall), clipped to the near plane. */
 function sideQuad(context: CanvasRenderingContext2D, x: number, bottom: number, top: number, near: number, far: number) {
@@ -155,21 +194,22 @@ export function drawScene(scene: Scene, render: Float32Array, time: number, seco
   scene.shake = Math.max(0, scene.shake - seconds * 2.2);
   const shakeX = scene.shake > 0 ? Math.sin(time * 71) * scene.shake * 9 : 0;
   const shakeY = scene.shake > 0 ? Math.cos(time * 57) * scene.shake * 6 : 0;
+  lampOffset = ((render[RenderSlot.trackOffset] % LAMP_SPACING) + LAMP_SPACING) % LAMP_SPACING;
+  scene.firstLampZ = -lampOffset;
   centreX = width / 2 + shakeX;
   horizon = scene.horizonY + shakeY;
   focal = scene.focal;
   cameraX = scene.cameraX;
   cameraY = scene.cameraHeight + scene.cameraLift;
 
-  // sky (fixed; a little parallax sideways)
-  context.drawImage(scene.sky, -SKY_MARGIN - cameraX * 6 + shakeX, shakeY - 1);
-  context.fillStyle = scene.groundGradient;
-  context.fillRect(0, horizon, width, height - horizon + 12);
+  // sky and ground in one copy (a little parallax sideways; whole pixels keep it a plain, cheap copy)
+  context.drawImage(scene.sky, Math.round(-SKY_MARGIN - cameraX * 6 + shakeX), Math.round(shakeY - 1));
   drawTrack(scene, render);
-  // a soft morning haze where the tracks meet the sky (buildings fade by distance on their own)
-  context.fillStyle = scene.hazeGradient;
-  context.fillRect(0, horizon - 2, width, height * 0.08 + 2);
+  drawLightPools(scene);
+  // night haze where the tracks meet the sky (buildings fade by distance on their own)
+  context.drawImage(scene.haze, 0, Math.round(horizon - 2));
   drawBuildings(scene, render);
+  drawLamps(scene);
   drawObjects(scene, render, time);
   drawEffects(scene, render, time, seconds);
   if (phase === Phase.Crashed || phase === Phase.GameOver) {
@@ -229,30 +269,64 @@ function drawTrack(scene: Scene, render: Float32Array) {
     flatQuad(context, x - 0.015, x + 0.025, 0.141, -CAMERA_BACK, far * 0.6);
   }
   context.fill();
-  // lamp poles along the platform edges
-  const poleOffset = offset % POLE_SPACING;
+}
+
+/** Warm pools of lamp light on the ground and platforms (added on top, so the tracks under them warm up). */
+function drawLightPools(scene: Scene) {
+  const { context, sprites } = scene;
+  beginGlow(context);
+  // each pool is an ellipse 4.8 m deep and ±3.6 m across (platform edge and outer lane); the pool of a lamp passing over
+  // the camera fades out once the runner has passed it (it would cover a big part of the screen bottom, and blending
+  // pixels is the costly part)
+  const reach = 4.8;
+  for (let z = -lampOffset; z < 72; z += LAMP_SPACING) {
+    if (z < -4) continue;
+    const top = screenY(0, z + reach), bottom = screenY(0, Math.max(NEAREST_Z + 0.05, z - reach));
+    const fade = z > 36 ? Math.max(0, 1 - (z - 36) / 36) : Math.min(1, (z + 4) / 3);
+    if (fade <= 0) continue;
+    context.globalAlpha = fade;
+    const scale = scaleAt(Math.max(z, NEAREST_Z + 0.05));
+    for (const side of [-1, 1]) {
+      const middle = screenX(side * LAMP_X, z);
+      const halfWidth = 3.6 * scale;
+      context.drawImage(sprites.pool, middle - halfWidth, top, halfWidth * 2, bottom - top);
+    }
+  }
+  context.globalAlpha = 1;
+  endGlow(context);
+}
+
+/** The street lamps: poles on the platforms, an arm out over the outer lanes, a warm bulb and its glow. */
+function drawLamps(scene: Scene) {
+  const { context, sprites } = scene;
   context.fillStyle = PALETTE.pole;
   context.beginPath();
-  for (let z = POLE_SPACING - poleOffset - POLE_SPACING; z < VIEW; z += POLE_SPACING) {
+  for (let z = -lampOffset; z < VIEW; z += LAMP_SPACING) {
     if (z < NEAREST_Z + 0.4) continue;
     for (const side of [-1, 1]) {
       const x = side * (PLATFORM_INNER + 0.8);
-      frontRect(context, x - 0.08, x + 0.08, PLATFORM_HEIGHT, 5.4, z);
-      const arm = side * -0.9;
-      frontRect(context, Math.min(x, x + arm), Math.max(x, x + arm), 5.3, 5.42, z);
+      frontRect(context, x - 0.08, x + 0.08, PLATFORM_HEIGHT, LAMP_HEIGHT + 0.2, z);
+      frontRect(context, Math.min(x, side * (LAMP_X - 0.35)), Math.max(x, side * (LAMP_X - 0.35)), LAMP_HEIGHT + 0.12, LAMP_HEIGHT + 0.24, z);
+      frontRect(context, side * LAMP_X - 0.34, side * LAMP_X + 0.34, LAMP_HEIGHT + 0.02, LAMP_HEIGHT + 0.2, z);
     }
   }
   context.fill();
   context.fillStyle = PALETTE.lamp;
   context.beginPath();
-  for (let z = POLE_SPACING - poleOffset - POLE_SPACING; z < VIEW; z += POLE_SPACING) {
+  for (let z = -lampOffset; z < VIEW; z += LAMP_SPACING) {
     if (z < NEAREST_Z + 0.4) continue;
-    for (const side of [-1, 1]) {
-      const x = side * (PLATFORM_INNER - 0.1);
-      frontRect(context, x - 0.28, x + 0.28, 5.12, 5.3, z);
-    }
+    for (const side of [-1, 1]) frontRect(context, side * LAMP_X - 0.26, side * LAMP_X + 0.26, LAMP_HEIGHT - 0.08, LAMP_HEIGHT + 0.04, z);
   }
   context.fill();
+  beginGlow(context);
+  for (let z = -lampOffset; z < 64; z += LAMP_SPACING) {
+    if (z < NEAREST_Z + 0.6) continue;
+    const size = Math.max(7, 2.7 * scaleAt(z));
+    context.globalAlpha = z > 40 ? Math.max(0, (64 - z) / 24) : 1; // the far lamps keep just their bulbs
+    for (const side of [-1, 1]) context.drawImage(sprites.halo, screenX(side * LAMP_X, z) - size / 2, screenY(LAMP_HEIGHT - 0.05, z) - size / 2, size, size);
+  }
+  context.globalAlpha = 1;
+  endGlow(context);
 }
 
 function drawBuildings(scene: Scene, render: Float32Array) {
@@ -275,26 +349,35 @@ function drawBuildings(scene: Scene, render: Float32Array) {
       const outer = side * (BUILDING_INNER + setBack + 9);
       const color = buildingRamps[Math.floor(hash(seed * 11 + 5) * buildingRamps.length)];
       const fog = fogLevel(z0);
-      context.fillStyle = color.wall[fog];
+      const level = lightLevel(inner, (Math.max(z0, NEAREST_Z) + z1) / 2, FACE_SIDE);
+      context.fillStyle = shade(color.wall, level, fog);
       context.beginPath();
       sideQuad(context, inner, 0, tall, z0, z1);
       context.fill();
       if (z0 > NEAREST_Z) {
-        context.fillStyle = color.end[fog];
+        context.fillStyle = shade(color.end, lightLevel(inner, z0, FACE_FRONT), fog);
         context.beginPath();
         frontRect(context, Math.min(inner, outer), Math.max(inner, outer), 0, tall, z0);
         context.fill();
       }
-      // a roof trim and windows on the wall facing the tracks (near buildings only)
+      // a roof trim and windows on the wall facing the tracks (near buildings only): dark panes, and a few warm lit rooms
       if (z0 < 95) {
-        context.fillStyle = fog < 3 ? 'rgba(255,255,255,0.55)' : 'rgba(255,255,255,0.35)';
+        context.fillStyle = 'rgba(200,210,255,0.12)';
         context.beginPath();
         sideQuad(context, inner, tall - 0.45, tall, z0, z1);
         context.fill();
-        context.fillStyle = hash(seed * 13 + 9) < 0.5 ? 'rgba(96,120,160,0.42)' : 'rgba(120,110,160,0.38)';
+        context.fillStyle = 'rgba(18,22,50,0.42)';
         context.beginPath();
+        let pane = 0;
         for (let floor = 1.6; floor < tall - 1.2; floor += 2.8) {
-          for (let along = z0 + 1.2; along < z1 - 1.6; along += 3.2) sideQuad(context, inner, floor, floor + 1.5, along, along + 1.8);
+          for (let along = z0 + 1.2; along < z1 - 1.6; along += 3.2) if (hash(seed * 97 + pane++) >= 0.32) sideQuad(context, inner, floor, floor + 1.5, along, along + 1.8);
+        }
+        context.fill();
+        context.fillStyle = fog < 4 ? 'rgba(255,198,120,0.8)' : 'rgba(255,198,120,0.5)';
+        context.beginPath();
+        pane = 0;
+        for (let floor = 1.6; floor < tall - 1.2; floor += 2.8) {
+          for (let along = z0 + 1.2; along < z1 - 1.6; along += 3.2) if (hash(seed * 97 + pane++) < 0.32) sideQuad(context, inner, floor, floor + 1.5, along, along + 1.8);
         }
         context.fill();
       }
@@ -377,6 +460,27 @@ function drawRoofShadow(scene: Scene, base: number, x: number, near: number, rad
   context.fill();
 }
 
+/**
+ * Glows are added on top (blend 'lighter') and sampled nearest-pixel: the sprites are soft and big enough that this
+ * looks the same, and smooth (bilinear) scaling of large glows is the costliest thing to draw on slow phones.
+ */
+function beginGlow(context: CanvasRenderingContext2D) {
+  context.globalCompositeOperation = 'lighter';
+  context.imageSmoothingEnabled = false;
+}
+
+function endGlow(context: CanvasRenderingContext2D) {
+  context.globalCompositeOperation = 'source-over';
+  context.imageSmoothingEnabled = true;
+}
+
+/** A glow sprite added (blend 'lighter') centred on a point. */
+function glowAt(context: CanvasRenderingContext2D, sprite: HTMLCanvasElement, x: number, y: number, size: number) {
+  beginGlow(context);
+  context.drawImage(sprite, x - size / 2, y - size / 2, size, size);
+  endGlow(context);
+}
+
 function drawEntity(scene: Scene, render: Float32Array, base: number, time: number) {
   const { context } = scene;
   const kind = render[base + EntityField.kind] as EntityKind;
@@ -401,6 +505,7 @@ function drawEntity(scene: Scene, render: Float32Array, base: number, time: numb
       const coinSize = 0.62 * scale;
       const coinWidth = Math.max(coinSize * 0.18, coinSize * Math.abs(spin));
       drawRoofShadow(scene, base, x, near, coinSize * 0.42);
+      if (near < 45) glowAt(context, scene.sprites.coinGlow, screenX(x, near), screenY(y, near), coinSize * 1.9);
       context.drawImage(scene.sprites.coin, screenX(x, near) - coinWidth / 2, screenY(y, near) - coinSize / 2, coinWidth, coinSize);
       break;
     }
@@ -412,6 +517,7 @@ function drawEntity(scene: Scene, render: Float32Array, base: number, time: numb
       const bob = Math.sin(time * 3 + near) * 0.12;
       const spriteSize = 1.15 * scale;
       drawRoofShadow(scene, base, x, near, spriteSize * 0.36);
+      glowAt(context, scene.sprites.coinGlow, screenX(x, near), screenY(y + bob, near), spriteSize * 1.9);
       context.drawImage(sprite, screenX(x, near) - spriteSize / 2, screenY(y + bob, near) - spriteSize / 2, spriteSize, spriteSize);
     }
   }
@@ -419,51 +525,77 @@ function drawEntity(scene: Scene, render: Float32Array, base: number, time: numb
 }
 
 function drawTrain(scene: Scene, x: number, near: number, far: number, colorIndex: number, isMoving: boolean, time: number) {
-  const { context } = scene;
+  const { context, sprites } = scene;
   const ramps = scene.trainRamps[colorIndex];
   const fog = fogLevel(Math.max(near, 0));
   const left = x - TRAIN_HALF_WIDTH, right = x + TRAIN_HALF_WIDTH;
-  // roof (seen when the camera is above it)
+  const start = Math.max(near, NEAREST_Z);
+  // an oncoming train lights the track ahead of it: soft stretched glows, brightest close to the train
+  if (isMoving && near > 2 && near < 140) {
+    beginGlow(context);
+    for (const [length, halfWidth, alpha] of [[34, 2.2, 0.55], [14, 1.5, 0.6]]) {
+      const end = Math.max(NEAREST_Z + 0.05, near - length);
+      const top = screenY(0, near + 1.5), bottom = screenY(0, end);
+      const middle = (near + end) / 2;
+      const width = halfWidth * 2 * scaleAt(Math.max(middle, NEAREST_Z + 0.05));
+      context.globalAlpha = alpha * (near > 100 ? (140 - near) / 40 : 1);
+      context.drawImage(sprites.beam, screenX(x, middle) - width / 2, top, width, bottom - top);
+    }
+    context.globalAlpha = 1;
+    endGlow(context);
+  }
+  // roof (seen when the camera is above it), lit car by car
   if (cameraY > TRAIN_HEIGHT) {
-    context.fillStyle = ramps.roof[fog];
-    context.beginPath();
-    flatQuad(context, left, right, TRAIN_HEIGHT, near, far);
-    context.fill();
-    context.fillStyle = 'rgba(255,255,255,0.4)';
+    for (let car = near; car < far; car += CAR_LENGTH) {
+      const end = Math.min(far, car + CAR_LENGTH);
+      if (end <= start) continue;
+      const middle = (Math.max(car, start) + end) / 2;
+      context.fillStyle = shade(ramps.roof, lightLevel(x, middle, FACE_TOP), fogLevel(Math.max(middle - 6, 0)));
+      context.beginPath();
+      flatQuad(context, left, right, TRAIN_HEIGHT, car, end);
+      context.fill();
+    }
+    context.fillStyle = 'rgba(255,240,220,0.16)';
     context.beginPath();
     flatQuad(context, left + 0.12, left + 0.3, TRAIN_HEIGHT + 0.005, near, far);
     flatQuad(context, right - 0.3, right - 0.12, TRAIN_HEIGHT + 0.005, near, far);
     context.fill();
-    context.fillStyle = 'rgba(110,100,140,0.22)';
+    context.fillStyle = 'rgba(20,18,46,0.3)';
     context.beginPath();
     for (let z = near + CAR_LENGTH; z < far - 0.5; z += CAR_LENGTH) flatQuad(context, left, right, TRAIN_HEIGHT + 0.01, z - 0.25, z + 0.25);
     flatQuad(context, x - 0.35, x + 0.35, TRAIN_HEIGHT + 0.01, near + 2, Math.min(far - 2, near + 5));
     context.fill();
   }
-  // the side facing the camera
+  // the side facing the camera, lit car by car, with warm lit windows
   const sideX = cameraX < left ? left : cameraX > right ? right : null;
   if (sideX !== null) {
-    context.fillStyle = ramps.side[fog];
-    context.beginPath();
-    sideQuad(context, sideX, 0.3, TRAIN_HEIGHT, near, far);
-    context.fill();
-    context.fillStyle = ramps.dark[fog];
+    for (let car = near; car < far; car += CAR_LENGTH) {
+      const end = Math.min(far, car + CAR_LENGTH);
+      if (end <= start) continue;
+      const middle = (Math.max(car, start) + end) / 2;
+      const carFog = fogLevel(Math.max(middle - 6, 0));
+      context.fillStyle = shade(ramps.side, lightLevel(sideX, middle, FACE_SIDE), carFog);
+      context.beginPath();
+      sideQuad(context, sideX, 0.3, TRAIN_HEIGHT, car, end);
+      context.fill();
+    }
+    context.fillStyle = shade(ramps.dark, 0, fog);
     context.beginPath();
     sideQuad(context, sideX, 0, 0.42, near, far);
     context.fill();
-    if (near < 90) {
-      context.fillStyle = fog < 3 ? 'rgba(255,250,240,0.85)' : 'rgba(255,250,240,0.6)';
+    if (near < 110) {
+      context.fillStyle = 'rgba(255,244,226,0.2)';
       context.beginPath();
       sideQuad(context, sideX, 1.15, 1.35, near, far);
       context.fill();
-      context.fillStyle = 'rgba(82,104,138,0.75)';
+      context.fillStyle = fog < 4 ? 'rgba(255,212,140,0.88)' : 'rgba(255,212,140,0.6)';
       context.beginPath();
       for (let z = near + 1.1; z < far - 1.5; z += 2.2) {
         if ((z - near) % CAR_LENGTH > CAR_LENGTH - 1.6) continue;
         sideQuad(context, sideX, 1.65, 2.55, z, z + 1.3);
       }
       context.fill();
-      context.fillStyle = 'rgba(60,70,90,0.35)';
+      context.fillStyle = 'rgba(16,16,40,0.35)';
       context.beginPath();
       for (let z = near + CAR_LENGTH; z < far - 0.5; z += CAR_LENGTH) sideQuad(context, sideX, 0.3, TRAIN_HEIGHT, z - 0.12, z + 0.12);
       context.fill();
@@ -471,60 +603,66 @@ function drawTrain(scene: Scene, x: number, near: number, far: number, colorInde
   }
   // the front
   if (near > NEAREST_Z) {
-    context.fillStyle = ramps.body[fog];
+    const level = lightLevel(x, near, FACE_FRONT);
+    context.fillStyle = shade(ramps.body, level, fog);
     context.beginPath();
     frontRect(context, left, right, 0.3, TRAIN_HEIGHT, near);
     context.fill();
-    context.fillStyle = ramps.dark[fog];
+    context.fillStyle = shade(ramps.dark, level, fog);
     context.beginPath();
     frontRect(context, left, right, 0, 0.42, near);
     context.fill();
-    context.fillStyle = fog < 3 ? 'rgba(255,250,240,0.9)' : 'rgba(255,250,240,0.6)';
+    context.fillStyle = 'rgba(255,244,226,0.22)';
     context.beginPath();
     frontRect(context, left, right, 1.15, 1.35, near);
     context.fill();
-    context.fillStyle = 'rgba(78,100,134,0.85)';
+    // the cab window: dark glass with a faint warm glow from inside
+    context.fillStyle = 'rgba(30,36,70,0.88)';
     context.beginPath();
     frontRect(context, left + 0.3, right - 0.3, 1.75, 2.85, near);
     context.fill();
-    context.fillStyle = 'rgba(255,255,255,0.28)';
+    context.fillStyle = 'rgba(255,200,140,0.22)';
     context.beginPath();
-    frontRect(context, left + 0.4, left + 0.85, 2.0, 2.75, near);
+    frontRect(context, left + 0.3, right - 0.3, 1.75, 2.2, near);
     context.fill();
-    // headlights (bright and glowing on a train coming at you)
+    // headlights on a train coming at you, red tail lights on a parked one
     const scale = scaleAt(near);
     const lightY = screenY(0.8, near);
-    const lightRadius = 0.16 * scale;
+    const lightRadius = 0.15 * scale;
     for (const side of [-1, 1]) {
       const lightX = screenX(x + side * 0.7, near);
       if (isMoving) {
-        const pulse = 0.55 + 0.25 * Math.sin(time * 10);
-        context.fillStyle = `rgba(255,238,170,${pulse.toFixed(2)})`;
-        context.beginPath(); context.arc(lightX, lightY, lightRadius * 3, 0, Math.PI * 2); context.fill();
+        glowAt(context, sprites.whiteGlow, lightX, lightY, Math.max(10, lightRadius * (13 + Math.sin(time * 10))));
+        context.fillStyle = '#fffbe8';
+      } else {
+        if (near < 120) glowAt(context, sprites.redGlow, lightX, lightY, lightRadius * 6);
+        context.fillStyle = '#ff8a80';
       }
-      context.fillStyle = isMoving ? '#fff6cc' : '#f6efe0';
       context.beginPath(); context.arc(lightX, lightY, lightRadius, 0, Math.PI * 2); context.fill();
     }
     if (isMoving && near < 120) {
       // a warning lamp on top
       const blink = Math.sin(time * 9) > 0;
-      context.fillStyle = blink ? '#ff9f8a' : '#f6c9bf';
-      context.beginPath(); context.arc(screenX(x, near), screenY(TRAIN_HEIGHT + 0.15, near), 0.17 * scale, 0, Math.PI * 2); context.fill();
+      const lampX = screenX(x, near), lampY = screenY(TRAIN_HEIGHT + 0.15, near);
+      if (blink) glowAt(context, sprites.redGlow, lampX, lampY, 1.2 * scale);
+      context.fillStyle = blink ? '#ff9f8a' : '#b88a90';
+      context.beginPath(); context.arc(lampX, lampY, 0.17 * scale, 0, Math.PI * 2); context.fill();
     }
   }
 }
 
 function drawRamp(scene: Scene, x: number, near: number, far: number) {
-  const { context } = scene;
+  const { context, props } = scene;
   const left = x - TRAIN_HALF_WIDTH, right = x + TRAIN_HALF_WIDTH;
   const length = far - near;
   const heightAt = (z: number) => TRAIN_HEIGHT * Math.max(0, Math.min(1, (z - near) / length));
   const z0 = Math.max(near, NEAREST_Z);
   if (far <= z0) return;
   const fog = fogLevel(Math.max(near, 0));
+  const middle = (z0 + far) / 2;
   const sideX = cameraX < left ? left : cameraX > right ? right : null;
   if (sideX !== null) {
-    context.fillStyle = fog < 4 ? '#b9875a' : '#cfae90';
+    context.fillStyle = shade(props.rampSide, lightLevel(sideX, middle, FACE_SIDE), fog);
     context.beginPath();
     context.moveTo(screenX(sideX, z0), screenY(0, z0));
     context.lineTo(screenX(sideX, far), screenY(0, far));
@@ -533,7 +671,7 @@ function drawRamp(scene: Scene, x: number, near: number, far: number) {
     context.closePath();
     context.fill();
   }
-  context.fillStyle = fog < 4 ? '#e3b27c' : '#ead0b4';
+  context.fillStyle = shade(props.rampTop, lightLevel(x, middle, FACE_TOP), fog);
   context.beginPath();
   context.moveTo(screenX(left, z0), screenY(heightAt(z0), z0));
   context.lineTo(screenX(right, z0), screenY(heightAt(z0), z0));
@@ -541,8 +679,8 @@ function drawRamp(scene: Scene, x: number, near: number, far: number) {
   context.lineTo(screenX(left, far), screenY(TRAIN_HEIGHT, far));
   context.closePath();
   context.fill();
-  // planks and two bright guide stripes
-  context.strokeStyle = 'rgba(150,100,60,0.45)';
+  // planks and two pale guide stripes
+  context.strokeStyle = 'rgba(40,24,30,0.35)';
   context.lineWidth = Math.max(1, scaleAt(Math.max(near, 0)) * 0.05);
   context.beginPath();
   for (let z = near + 0.8; z < far; z += 0.8) {
@@ -551,7 +689,7 @@ function drawRamp(scene: Scene, x: number, near: number, far: number) {
     context.lineTo(screenX(right, z), screenY(heightAt(z), z));
   }
   context.stroke();
-  context.fillStyle = 'rgba(255,248,230,0.75)';
+  context.fillStyle = shade(props.rampStripe, lightLevel(x, middle, FACE_TOP), fog);
   context.beginPath();
   for (const stripe of [-0.6, 0.6]) {
     context.moveTo(screenX(x + stripe - 0.08, z0), screenY(heightAt(z0) + 0.01, z0));
@@ -564,9 +702,10 @@ function drawRamp(scene: Scene, x: number, near: number, far: number) {
 }
 
 function drawLowBarrier(scene: Scene, x: number, near: number) {
-  const { context } = scene;
+  const { context, props } = scene;
   if (near < NEAREST_Z) return;
-  context.fillStyle = '#8b95a6';
+  const level = lightLevel(x, near, FACE_FRONT), fog = fogLevel(Math.max(near, 0));
+  context.fillStyle = shade(props.pole, level, fog);
   context.beginPath();
   frontRect(context, x - 1.0, x - 0.86, 0, LOW_BARRIER_HEIGHT - 0.05, near);
   frontRect(context, x + 0.86, x + 1.0, 0, LOW_BARRIER_HEIGHT - 0.05, near);
@@ -574,21 +713,22 @@ function drawLowBarrier(scene: Scene, x: number, near: number) {
   // a striped board: soft white and coral
   const segment = (TRAIN_HALF_WIDTH * 2) / 6;
   for (let index = 0; index < 6; index++) {
-    context.fillStyle = index % 2 === 0 ? '#fbf6ee' : '#f19a8a';
+    context.fillStyle = shade(index % 2 === 0 ? props.white : props.coral, level, fog);
     context.beginPath();
     frontRect(context, x - TRAIN_HALF_WIDTH + index * segment, x - TRAIN_HALF_WIDTH + (index + 1) * segment, 0.5, LOW_BARRIER_HEIGHT, near);
     context.fill();
   }
-  context.fillStyle = 'rgba(255,255,255,0.65)';
+  context.fillStyle = 'rgba(255,246,230,0.3)';
   context.beginPath();
   flatQuad(context, x - TRAIN_HALF_WIDTH, x + TRAIN_HALF_WIDTH, LOW_BARRIER_HEIGHT, near, near + 0.2);
   context.fill();
 }
 
 function drawHighBarrier(scene: Scene, x: number, near: number, time: number) {
-  const { context } = scene;
+  const { context, props, sprites } = scene;
   if (near < NEAREST_Z) return;
-  context.fillStyle = '#7f8aa0';
+  const level = lightLevel(x, near, FACE_FRONT), fog = fogLevel(Math.max(near, 0));
+  context.fillStyle = shade(props.pole, level, fog);
   context.beginPath();
   frontRect(context, x - 1.1, x - 0.94, 0, 3.0, near);
   frontRect(context, x + 0.94, x + 1.1, 0, 3.0, near);
@@ -596,13 +736,13 @@ function drawHighBarrier(scene: Scene, x: number, near: number, time: number) {
   context.fill();
   const segment = (TRAIN_HALF_WIDTH * 2) / 5;
   for (let index = 0; index < 5; index++) {
-    context.fillStyle = index % 2 === 0 ? '#f4cf6f' : '#5f7192';
+    context.fillStyle = shade(index % 2 === 0 ? props.yellow : props.navy, level, fog);
     context.beginPath();
     frontRect(context, x - TRAIN_HALF_WIDTH + index * segment, x - TRAIN_HALF_WIDTH + (index + 1) * segment, HIGH_BARRIER_BOTTOM + 0.12, HIGH_BARRIER_BOTTOM + 0.85, near);
     context.fill();
   }
   // "duck" chevrons under the board
-  context.fillStyle = 'rgba(255,255,255,0.85)';
+  context.fillStyle = shade(props.white, level, fog);
   context.beginPath();
   const scale = scaleAt(near);
   const chevronX = screenX(x, near), chevronY = screenY(HIGH_BARRIER_BOTTOM + 0.5, near);
@@ -614,14 +754,18 @@ function drawHighBarrier(scene: Scene, x: number, near: number, time: number) {
   context.lineTo(chevronX - 0.22 * scale, chevronY - 0.04 * scale);
   context.closePath();
   context.fill();
-  context.fillStyle = Math.sin(time * 6 + x) > 0 ? '#ffc56b' : '#f7e2b0';
+  // a blinking warning lamp on top
+  const blink = Math.sin(time * 6 + x) > 0;
+  if (blink && near < 120) glowAt(context, sprites.halo, screenX(x, near), screenY(3.12, near), 1.1 * scale);
+  context.fillStyle = blink ? '#ffc56b' : '#a89a80';
   context.beginPath(); context.arc(screenX(x, near), screenY(3.12, near), 0.13 * scale, 0, Math.PI * 2); context.fill();
 }
 
 function drawSign(scene: Scene, x: number, near: number) {
-  const { context } = scene;
+  const { context, props } = scene;
   if (near < NEAREST_Z) return;
-  context.fillStyle = '#6f7f96';
+  const level = lightLevel(x, near, FACE_FRONT), fog = fogLevel(Math.max(near, 0));
+  context.fillStyle = shade(props.pole, level, fog);
   context.beginPath();
   frontRect(context, x - 1.15, x - 1.0, 0, 3.4, near);
   frontRect(context, x + 1.0, x + 1.15, 0, 3.4, near);
@@ -629,22 +773,22 @@ function drawSign(scene: Scene, x: number, near: number) {
   frontRect(context, x - 0.55, x - 0.5, SIGN_TOP, 3.25, near);
   frontRect(context, x + 0.5, x + 0.55, SIGN_TOP, 3.25, near);
   context.fill();
-  context.fillStyle = '#5fb5a0';
+  context.fillStyle = shade(props.teal, level, fog);
   context.beginPath();
   frontRect(context, x - 0.95, x + 0.95, SIGN_BOTTOM + 0.1, SIGN_TOP, near);
   context.fill();
-  context.strokeStyle = 'rgba(255,255,255,0.9)';
+  context.strokeStyle = shade(props.white, level, fog);
   const scale = scaleAt(near);
   context.lineWidth = Math.max(1, 0.06 * scale);
   context.beginPath();
   frontRect(context, x - 0.85, x + 0.85, SIGN_BOTTOM + 0.2, SIGN_TOP - 0.1, near);
   context.stroke();
   // a train symbol on the board
-  context.fillStyle = '#ffffff';
+  context.fillStyle = shade(props.white, level, fog);
   context.beginPath();
   frontRect(context, x - 0.35, x + 0.35, SIGN_BOTTOM + 0.6, SIGN_BOTTOM + 1.15, near);
   context.fill();
-  context.fillStyle = '#5fb5a0';
+  context.fillStyle = shade(props.teal, level, fog);
   context.beginPath();
   frontRect(context, x - 0.25, x + 0.25, SIGN_BOTTOM + 0.85, SIGN_BOTTOM + 1.05, near);
   context.fill();
@@ -666,9 +810,13 @@ function drawRunner(scene: Scene, render: Float32Array, time: number) {
   const feetX = screenX(x, 0);
   const lift = hoverboard ? 0.22 : 0;
   const feetY = screenY(y + lift, 0);
-  // shadow on whatever is underfoot
+  // a soft cool follow light keeps the runner easy to see at night: a pool underfoot and a faint glow behind
   const shadowY = screenY(surface, 0);
   const heightAbove = Math.max(0, y - surface);
+  beginGlow(context);
+  context.drawImage(scene.sprites.followGlow, feetX - 1.1 * scale, shadowY - 0.38 * scale, 2.2 * scale, 0.76 * scale);
+  context.drawImage(scene.sprites.followGlow, feetX - 0.85 * scale, feetY - 1.75 * scale, 1.7 * scale, 1.7 * scale);
+  endGlow(context);
   context.fillStyle = PALETTE.shadow;
   context.beginPath();
   context.ellipse(feetX, shadowY, 0.42 * scale * (1 - Math.min(0.5, heightAbove * 0.12)), 0.13 * scale, 0, 0, Math.PI * 2);

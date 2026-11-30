@@ -1,16 +1,23 @@
 /**
- * Metro Dash's colours and pre-rendered sprites (all drawn in code: no image files). A bright, cheerful but soft
- * palette: pastel trains and buildings, sandy ballast, a peach-and-sky-blue morning.
+ * Metro Dash's colours and pre-rendered sprites (all drawn in code: no image files). A soft night: an indigo sky with
+ * stars and a moon, a quiet skyline with a few lit windows, warm street lamps along the platforms. Colours stay
+ * pastel and low-contrast, never pitch black, so it is easy on the eyes.
+ *
+ * Lighting: every lit surface picks its colour from a pre-mixed ramp of LIGHT_LEVELS × FOG_LEVELS strings, so a frame
+ * never builds colour strings. Level 0 is cool moonlight only; higher levels add warm lamp light. The scene works out
+ * the level per face from the distance to the nearest lamps and the way the face points (tops catch the overhead
+ * lamps most, sides least); the ramp's `factor` darkens sides and undersides further.
  */
 export type RGB = readonly [number, number, number];
 
-export const HAZE: RGB = [246, 228, 214];
+/** Night haze far down the line (a soft indigo, never black). */
+export const HAZE: RGB = [58, 64, 110];
 export const PALETTE = {
-  skyTop: '#9cc8ee', skyMiddle: '#cfe5f5', skyHorizon: '#fae3d3', sun: '#fff6dc',
-  skylineFar: '#dcd6ee', skylineNear: '#c8c2e4',
-  ground: '#e9dcc7', ballast: '#cdbfa9', ballastDark: '#bcae98', sleeper: '#a88f75', rail: '#8f99ab', railShine: '#e1e7f0',
-  platform: '#efe7da', platformEdge: '#f2cf78', platformSide: '#d8cdbd', pole: '#7d8ca3', lamp: '#fff1c4',
-  shadow: 'rgba(70, 60, 80, 0.22)',
+  skyTop: '#121735', skyMiddle: '#232b5c', skyHorizon: '#4a4c84', horizonGlow: 'rgba(255,190,150,0.16)', moon: '#fbf3dc',
+  skylineFar: '#2a3062', skylineNear: '#20264f', skylineWindow: 'rgba(255,214,150,0.75)',
+  ground: '#272b4b', groundNear: '#1f2340', ballast: '#2e2f4a', sleeper: '#3f3850', rail: '#6f7899', railShine: '#b9c2e4',
+  platform: '#323858', platformEdge: '#a8915a', platformSide: '#272c4b', pole: '#545e80', lamp: '#fff0c8',
+  shadow: 'rgba(10, 10, 30, 0.35)',
 };
 /** Soft pastel train liveries (the fifth is the oncoming train: a warmer coral). */
 export const TRAIN_COLORS: readonly RGB[] = [[143, 211, 193], [244, 169, 154], [185, 167, 230], [243, 212, 138], [238, 140, 124]];
@@ -29,7 +36,28 @@ export function fogRamp(color: RGB, factor = 1, maxHaze = 0.75): string[] {
   return Array.from({ length: FOG_LEVELS }, (_, level) => hazed(color, (level / (FOG_LEVELS - 1)) * maxHaze, factor));
 }
 
-export interface Sprites { coin: HTMLCanvasElement; magnet: HTMLCanvasElement; sneakers: HTMLCanvasElement; multiplier: HTMLCanvasElement; hoverboard: HTMLCanvasElement; sky: HTMLCanvasElement | null }
+export const LIGHT_LEVELS = 7;
+/** Moonlight: dim and a little blue. */
+const MOONLIGHT: RGB = [0.3, 0.35, 0.6];
+/** A warm sodium-ish lamp at full strength (added on top of the moonlight). */
+const LAMPLIGHT: RGB = [0.86, 0.7, 0.46];
+/** A lit colour ramp: index `level * FOG_LEVELS + fog`. */
+export function litRamp(color: RGB, factor = 1, maxHaze = 0.8): string[] {
+  const ramp: string[] = [];
+  for (let level = 0; level < LIGHT_LEVELS; level++) {
+    const lamp = level / (LIGHT_LEVELS - 1);
+    const lit: RGB = [0, 1, 2].map(index => Math.min(255, color[index] * factor * (MOONLIGHT[index] + LAMPLIGHT[index] * lamp))) as unknown as RGB;
+    for (let fog = 0; fog < FOG_LEVELS; fog++) ramp.push(hazed(lit, (fog / (FOG_LEVELS - 1)) * maxHaze));
+  }
+  return ramp;
+}
+
+export interface Sprites {
+  coin: HTMLCanvasElement; magnet: HTMLCanvasElement; sneakers: HTMLCanvasElement; multiplier: HTMLCanvasElement; hoverboard: HTMLCanvasElement; sky: HTMLCanvasElement | null;
+  /** soft radial glows, drawn additively ('lighter'): a lamp's halo, its pool of light on the ground, a coin's shine,
+   *  red tail lights, white headlights and the cool follow light around the runner */
+  halo: HTMLCanvasElement; pool: HTMLCanvasElement; beam: HTMLCanvasElement; coinGlow: HTMLCanvasElement; redGlow: HTMLCanvasElement; whiteGlow: HTMLCanvasElement; followGlow: HTMLCanvasElement;
+}
 export const SPRITE_SIZE = 96;
 
 const canvasOf = (width: number, height: number) => {
@@ -84,8 +112,30 @@ function bubble(tint: string, icon: (context: CanvasRenderingContext2D) => void)
   return canvas;
 }
 
+/** A radial glow: `color` (r, g, b) fading from `alpha` in the middle to nothing at the edge. */
+function glow(color: RGB, alpha: number, size = 64, falloff = 0.45): HTMLCanvasElement {
+  const canvas = canvasOf(size, size);
+  const context = canvas.getContext('2d')!;
+  const middle = size / 2;
+  const gradient = context.createRadialGradient(middle, middle, 0, middle, middle, middle);
+  const [red, green, blue] = color;
+  gradient.addColorStop(0, `rgba(${red},${green},${blue},${alpha})`);
+  gradient.addColorStop(falloff, `rgba(${red},${green},${blue},${(alpha * 0.4).toFixed(3)})`);
+  gradient.addColorStop(1, `rgba(${red},${green},${blue},0)`);
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, size, size);
+  return canvas;
+}
+
 export function createSprites(): Sprites {
   return {
+    halo: glow([255, 196, 120], 0.9, 128, 0.22),
+    pool: glow([255, 178, 96], 0.7, 320, 0.45),
+    beam: glow([255, 236, 196], 0.7, 256, 0.45),
+    coinGlow: glow([255, 214, 120], 0.6, 48, 0.35),
+    redGlow: glow([255, 96, 90], 0.75, 32, 0.35),
+    whiteGlow: glow([255, 244, 214], 0.9, 48, 0.3),
+    followGlow: glow([200, 214, 255], 0.32, 256, 0.5),
     coin: drawCoin(),
     magnet: bubble('rgba(240,140,140,0.55)', context => {
       context.lineCap = 'butt';
@@ -131,46 +181,80 @@ export function createSprites(): Sprites {
   };
 }
 
-/** The sky and the distant skyline, drawn once per canvas size (`margin` px wider each side for a little parallax). */
-export function createSky(width: number, horizonY: number, margin: number): HTMLCanvasElement {
-  const canvas = canvasOf(width + margin * 2, Math.max(2, Math.ceil(horizonY) + 2));
+/** The night sky and the distant skyline, drawn once per canvas size (`margin` px wider each side for a little parallax). */
+/** The night haze where the tracks meet the sky: a band fading downwards, pre-rendered so a frame just copies it. */
+export function createHaze(width: number, bandHeight: number): HTMLCanvasElement {
+  const canvas = canvasOf(width, Math.max(2, Math.ceil(bandHeight)));
   const context = canvas.getContext('2d')!;
-  const height = canvas.height;
+  const gradient = context.createLinearGradient(0, 0, 0, canvas.height);
+  gradient.addColorStop(0, 'rgba(74,76,128,0.9)'); gradient.addColorStop(1, 'rgba(74,76,128,0)');
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, width, canvas.height);
+  return canvas;
+}
+
+/**
+ * The backdrop: the night sky down to the horizon and the ground below it (a vertical gradient), pre-rendered once,
+ * so a frame starts with one plain copy of it (filling half the screen with a gradient every frame is costly on slow
+ * phones). The canvas is drawn one pixel up, so the horizon sits at row `horizonY + 1`.
+ */
+export function createSky(width: number, horizonY: number, margin: number, fullHeight: number): HTMLCanvasElement {
+  const height = Math.max(2, Math.ceil(horizonY) + 2);
+  const canvas = canvasOf(width + margin * 2, Math.max(height, Math.ceil(fullHeight) + 14));
+  const context = canvas.getContext('2d')!;
   const gradient = context.createLinearGradient(0, 0, 0, height);
-  gradient.addColorStop(0, PALETTE.skyTop); gradient.addColorStop(0.55, PALETTE.skyMiddle); gradient.addColorStop(1, PALETTE.skyHorizon);
+  gradient.addColorStop(0, PALETTE.skyTop); gradient.addColorStop(0.6, PALETTE.skyMiddle); gradient.addColorStop(1, PALETTE.skyHorizon);
   context.fillStyle = gradient;
   context.fillRect(0, 0, canvas.width, height);
-  // a soft morning sun
-  const sunX = canvas.width * 0.72, sunY = height * 0.42, sunRadius = Math.max(18, height * 0.16);
-  const glow = context.createRadialGradient(sunX, sunY, sunRadius * 0.4, sunX, sunY, sunRadius * 3);
-  glow.addColorStop(0, 'rgba(255,246,220,0.9)'); glow.addColorStop(1, 'rgba(255,246,220,0)');
-  context.fillStyle = glow;
-  context.fillRect(0, 0, canvas.width, height);
-  context.fillStyle = PALETTE.sun;
-  context.beginPath(); context.arc(sunX, sunY, sunRadius, 0, Math.PI * 2); context.fill();
-  // puffy clouds
   let seed = 7;
   const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-  context.fillStyle = 'rgba(255,255,255,0.8)';
-  for (let cloud = 0; cloud < 6; cloud++) {
-    const x = random() * canvas.width, y = height * (0.12 + random() * 0.4), size = height * (0.05 + random() * 0.06);
-    context.beginPath();
-    context.ellipse(x, y, size * 2.4, size, 0, 0, Math.PI * 2);
-    context.ellipse(x - size * 1.3, y + size * 0.25, size * 1.4, size * 0.8, 0, 0, Math.PI * 2);
-    context.ellipse(x + size * 1.2, y - size * 0.3, size * 1.5, size * 0.9, 0, 0, Math.PI * 2);
-    context.fill();
+  // stars: small, soft, a few brighter ones, thinning toward the city glow
+  const starCount = Math.round((canvas.width * height) / 2600);
+  for (let star = 0; star < starCount; star++) {
+    const x = random() * canvas.width, y = Math.pow(random(), 1.6) * height * 0.8;
+    const bright = random() < 0.12;
+    context.fillStyle = `rgba(235,235,255,${(bright ? 0.75 : 0.25 + random() * 0.35) * (1 - y / height)})`;
+    const size = bright ? 1.6 : 1;
+    context.fillRect(x, y, size, size);
   }
-  // two layers of distant towers
+  // the moon: a soft disc with a gentle halo
+  const moonX = canvas.width * 0.74, moonY = height * 0.3, moonRadius = Math.max(10, height * 0.085);
+  const halo = context.createRadialGradient(moonX, moonY, moonRadius * 0.8, moonX, moonY, moonRadius * 5);
+  halo.addColorStop(0, 'rgba(230,226,255,0.28)'); halo.addColorStop(1, 'rgba(230,226,255,0)');
+  context.fillStyle = halo;
+  context.fillRect(0, 0, canvas.width, height);
+  context.fillStyle = PALETTE.moon;
+  context.beginPath(); context.arc(moonX, moonY, moonRadius, 0, Math.PI * 2); context.fill();
+  context.fillStyle = 'rgba(200,196,220,0.35)';
+  for (const [dx, dy, r] of [[-0.3, -0.2, 0.22], [0.25, 0.15, 0.16], [-0.05, 0.4, 0.12]]) {
+    context.beginPath(); context.arc(moonX + dx * moonRadius, moonY + dy * moonRadius, r * moonRadius, 0, Math.PI * 2); context.fill();
+  }
+  // a warm city glow low on the horizon
+  const cityGlow = context.createLinearGradient(0, height * 0.55, 0, height);
+  cityGlow.addColorStop(0, 'rgba(255,190,150,0)'); cityGlow.addColorStop(1, PALETTE.horizonGlow);
+  context.fillStyle = cityGlow;
+  context.fillRect(0, height * 0.55, canvas.width, height * 0.45);
+  // two layers of tower silhouettes with a few lit windows
   for (const [color, minimum, maximum, step] of [[PALETTE.skylineFar, 0.1, 0.3, 26], [PALETTE.skylineNear, 0.05, 0.2, 34]] as const) {
-    context.fillStyle = color;
     let x = -random() * step;
     while (x < canvas.width) {
       const towerWidth = step * (0.6 + random() * 0.9);
       const towerHeight = height * (minimum + random() * (maximum - minimum));
+      context.fillStyle = color;
       context.fillRect(x, height - towerHeight, towerWidth, towerHeight);
       if (random() < 0.25) context.fillRect(x + towerWidth * 0.4, height - towerHeight - height * 0.04, towerWidth * 0.15, height * 0.04);
+      context.fillStyle = PALETTE.skylineWindow;
+      for (let wy = height - towerHeight + 4; wy < height - 3; wy += 6) {
+        for (let wx = x + 3; wx < x + towerWidth - 4; wx += 5) if (random() < 0.1) context.fillRect(wx, wy, 2, 2);
+      }
       x += towerWidth + random() * 6;
     }
   }
+  // the ground, from a hazy indigo at the horizon to deep blue near the camera
+  const groundTop = horizonY + 1;
+  const ground = context.createLinearGradient(0, groundTop, 0, fullHeight + 1);
+  ground.addColorStop(0, '#3e4373'); ground.addColorStop(0.25, PALETTE.ground); ground.addColorStop(1, PALETTE.groundNear);
+  context.fillStyle = ground;
+  context.fillRect(0, groundTop, canvas.width, canvas.height - groundTop);
   return canvas;
 }
