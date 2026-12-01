@@ -11,13 +11,13 @@
 export type RGB = readonly [number, number, number];
 
 /** Night haze far down the line (a soft indigo, never black). */
-export const HAZE: RGB = [58, 64, 110];
+export const HAZE: RGB = [64, 68, 112];
 export const PALETTE = {
-  skyTop: '#121735', skyMiddle: '#232b5c', skyHorizon: '#4a4c84', horizonGlow: 'rgba(255,190,150,0.16)', moon: '#fbf3dc',
-  skylineFar: '#2a3062', skylineNear: '#20264f', skylineWindow: 'rgba(255,214,150,0.75)',
-  ground: '#272b4b', groundNear: '#1f2340', ballast: '#2e2f4a', sleeper: '#3f3850', rail: '#6f7899', railShine: '#b9c2e4',
-  platform: '#323858', platformEdge: '#a8915a', platformSide: '#272c4b', pole: '#545e80', lamp: '#fff0c8',
-  shadow: 'rgba(10, 10, 30, 0.35)',
+  skyTop: '#22284a', skyMiddle: '#30376a', skyHorizon: '#555889', horizonGlow: 'rgba(236,186,158,0.12)', moon: '#e6e0d2',
+  skylineFar: '#353b6b', skylineNear: '#2c3260', skylineWindow: 'rgba(230,196,150,0.45)',
+  ground: '#343858', groundNear: '#2f3352', ballast: '#383a56', sleeper: '#433e58', rail: '#596084', railShine: '#7c84a8',
+  platform: '#3b4162', platformEdge: '#857a68', platformSide: '#31365a', pole: '#5a6386', lamp: '#d4c6a8',
+  shadow: 'rgba(24, 22, 48, 0.28)',
 };
 /** Soft pastel train liveries (the fifth is the oncoming train: a warmer coral). */
 export const TRAIN_COLORS: readonly RGB[] = [[143, 211, 193], [244, 169, 154], [185, 167, 230], [243, 212, 138], [238, 140, 124]];
@@ -25,9 +25,19 @@ export const BUILDING_COLORS: readonly RGB[] = [[242, 181, 160], [168, 213, 194]
 
 export const rgb = ([red, green, blue]: RGB, factor = 1) =>
   `rgb(${Math.min(255, Math.round(red * factor))},${Math.min(255, Math.round(green * factor))},${Math.min(255, Math.round(blue * factor))})`;
-/** `color` mixed toward the haze by `amount` (0 … 1), shaded by `factor`. */
+/** The darkest any lit surface gets: a soft dusky blue-violet (never black). */
+const DUSK: RGB = [36, 34, 66];
+/**
+ * A gentle tone curve for every scene colour: highlights above 160 are compressed, and the whole range is lifted toward
+ * the dusk colour, so the night stays low-contrast and easy on the eyes (no near-black, no glaring whites).
+ */
+export const tone = (value: number, index: number) => {
+  const compressed = value > 160 ? 160 + (value - 160) * 0.5 : value;
+  return Math.round(DUSK[index] + compressed * (1 - DUSK[index] / 255) * 0.9);
+};
+/** `color` mixed toward the haze by `amount` (0 … 1), shaded by `factor`, through the soft tone curve. */
 export function hazed(color: RGB, amount: number, factor = 1): string {
-  const mix = (index: number) => Math.round(Math.min(255, color[index] * factor) * (1 - amount) + HAZE[index] * amount);
+  const mix = (index: number) => tone(Math.min(255, color[index] * factor) * (1 - amount) + HAZE[index] * amount, index);
   return `rgb(${mix(0)},${mix(1)},${mix(2)})`;
 }
 export const FOG_LEVELS = 8;
@@ -38,9 +48,9 @@ export function fogRamp(color: RGB, factor = 1, maxHaze = 0.75): string[] {
 
 export const LIGHT_LEVELS = 7;
 /** Moonlight: dim and a little blue. */
-const MOONLIGHT: RGB = [0.3, 0.35, 0.6];
-/** A warm sodium-ish lamp at full strength (added on top of the moonlight). */
-const LAMPLIGHT: RGB = [0.86, 0.7, 0.46];
+const MOONLIGHT: RGB = [0.27, 0.31, 0.54];
+/** A soft warm lamp at full strength (added on top of the moonlight; gentle, so lit and unlit stay close). */
+const LAMPLIGHT: RGB = [0.5, 0.4, 0.26];
 /** A lit colour ramp: index `level * FOG_LEVELS + fog`. */
 export function litRamp(color: RGB, factor = 1, maxHaze = 0.8): string[] {
   const ramp: string[] = [];
@@ -88,7 +98,7 @@ function drawCoin(): HTMLCanvasElement {
     context.lineTo(middle + Math.cos(angle) * radius, middle + Math.sin(angle) * radius);
   }
   context.fill();
-  context.fillStyle = 'rgba(255,255,255,0.7)';
+  context.fillStyle = 'rgba(255,250,235,0.5)';
   context.beginPath(); context.ellipse(middle - 14, middle - 18, 8, 4, -0.6, 0, Math.PI * 2); context.fill();
   return canvas;
 }
@@ -129,13 +139,13 @@ function glow(color: RGB, alpha: number, size = 64, falloff = 0.45): HTMLCanvasE
 
 export function createSprites(): Sprites {
   return {
-    halo: glow([255, 196, 120], 0.9, 128, 0.22),
-    pool: glow([255, 178, 96], 0.7, 320, 0.45),
-    beam: glow([255, 236, 196], 0.7, 256, 0.45),
-    coinGlow: glow([255, 214, 120], 0.6, 48, 0.35),
-    redGlow: glow([255, 96, 90], 0.75, 32, 0.35),
-    whiteGlow: glow([255, 244, 214], 0.9, 48, 0.3),
-    followGlow: glow([200, 214, 255], 0.32, 256, 0.5),
+    halo: glow([226, 190, 146], 0.3, 128, 0.42),
+    pool: glow([226, 176, 124], 0.4, 320, 0.62),
+    beam: glow([236, 222, 196], 0.42, 256, 0.55),
+    coinGlow: glow([236, 204, 140], 0.36, 48, 0.42),
+    redGlow: glow([236, 120, 112], 0.5, 32, 0.4),
+    whiteGlow: glow([240, 232, 212], 0.55, 48, 0.4),
+    followGlow: glow([196, 206, 240], 0.2, 256, 0.55),
     coin: drawCoin(),
     magnet: bubble('rgba(240,140,140,0.55)', context => {
       context.lineCap = 'butt';
@@ -187,7 +197,7 @@ export function createHaze(width: number, bandHeight: number): HTMLCanvasElement
   const canvas = canvasOf(width, Math.max(2, Math.ceil(bandHeight)));
   const context = canvas.getContext('2d')!;
   const gradient = context.createLinearGradient(0, 0, 0, canvas.height);
-  gradient.addColorStop(0, 'rgba(74,76,128,0.9)'); gradient.addColorStop(1, 'rgba(74,76,128,0)');
+  gradient.addColorStop(0, 'rgba(84,86,134,0.85)'); gradient.addColorStop(1, 'rgba(84,86,134,0)');
   context.fillStyle = gradient;
   context.fillRect(0, 0, width, canvas.height);
   return canvas;
@@ -213,14 +223,14 @@ export function createSky(width: number, horizonY: number, margin: number, fullH
   for (let star = 0; star < starCount; star++) {
     const x = random() * canvas.width, y = Math.pow(random(), 1.6) * height * 0.8;
     const bright = random() < 0.12;
-    context.fillStyle = `rgba(235,235,255,${(bright ? 0.75 : 0.25 + random() * 0.35) * (1 - y / height)})`;
+    context.fillStyle = `rgba(226,226,246,${(bright ? 0.5 : 0.18 + random() * 0.25) * (1 - y / height)})`;
     const size = bright ? 1.6 : 1;
     context.fillRect(x, y, size, size);
   }
   // the moon: a soft disc with a gentle halo
   const moonX = canvas.width * 0.74, moonY = height * 0.3, moonRadius = Math.max(10, height * 0.085);
   const halo = context.createRadialGradient(moonX, moonY, moonRadius * 0.8, moonX, moonY, moonRadius * 5);
-  halo.addColorStop(0, 'rgba(230,226,255,0.28)'); halo.addColorStop(1, 'rgba(230,226,255,0)');
+  halo.addColorStop(0, 'rgba(226,222,246,0.18)'); halo.addColorStop(1, 'rgba(230,226,255,0)');
   context.fillStyle = halo;
   context.fillRect(0, 0, canvas.width, height);
   context.fillStyle = PALETTE.moon;
@@ -253,7 +263,7 @@ export function createSky(width: number, horizonY: number, margin: number, fullH
   // the ground, from a hazy indigo at the horizon to deep blue near the camera
   const groundTop = horizonY + 1;
   const ground = context.createLinearGradient(0, groundTop, 0, fullHeight + 1);
-  ground.addColorStop(0, '#3e4373'); ground.addColorStop(0.25, PALETTE.ground); ground.addColorStop(1, PALETTE.groundNear);
+  ground.addColorStop(0, '#474b78'); ground.addColorStop(0.25, PALETTE.ground); ground.addColorStop(1, PALETTE.groundNear);
   context.fillStyle = ground;
   context.fillRect(0, groundTop, canvas.width, canvas.height - groundTop);
   return canvas;

@@ -41,10 +41,17 @@ const PARTICLE_STRIDE = 7; // x, y, vx, vy, age, life, kind
 const POPUP_CAPACITY = 6;
 const SKY_MARGIN = 60;
 
+/** Lit building windows: muted ambers (near, far), never a saturated orange. */
+const LIT_WINDOWS = [
+  ['rgba(220,178,128,0.6)', 'rgba(220,178,128,0.4)'],
+  ['rgba(206,164,128,0.56)', 'rgba(206,164,128,0.38)'],
+  ['rgba(228,194,150,0.52)', 'rgba(228,194,150,0.36)'],
+] as const;
+
 /** Props, lit like the trains. */
 const PROP_COLORS = {
-  pole: [150, 160, 182], white: [250, 244, 234], coral: [241, 154, 138], yellow: [244, 207, 111], navy: [95, 113, 146], teal: [95, 181, 160],
-  rampTop: [227, 178, 124], rampSide: [185, 135, 90], rampStripe: [255, 246, 226],
+  pole: [150, 160, 182], white: [226, 222, 216], coral: [241, 154, 138], yellow: [244, 207, 111], navy: [95, 113, 146], teal: [95, 181, 160],
+  rampTop: [227, 178, 124], rampSide: [185, 135, 90], rampStripe: [230, 222, 206],
 } satisfies Record<string, RGB>;
 
 export interface Popup { text: string; x: number; y: number; age: number; life: number; size: number; color: string }
@@ -104,7 +111,7 @@ export function createScene(context: CanvasRenderingContext2D, width: number, he
     haze: createHaze(width, height * 0.08 + 2),
     trainRamps: TRAIN_COLORS.map(color => ({ body: litRamp(color), side: litRamp(color, 0.8), dark: litRamp(color, 0.5),
       roof: litRamp([Math.min(255, color[0] * 0.55 + 112), Math.min(255, color[1] * 0.55 + 112), Math.min(255, color[2] * 0.55 + 112)], 1.05) })),
-    buildingRamps: BUILDING_COLORS.map(color => ({ wall: litRamp(color, 0.78, 0.85), end: litRamp(color, 0.92, 0.85) })),
+    buildingRamps: BUILDING_COLORS.map(color => ({ wall: litRamp(color, 0.7, 0.85), end: litRamp(color, 0.84, 0.85) })),
     props: Object.fromEntries(Object.entries(PROP_COLORS).map(([name, color]) => [name, litRamp(color)])) as Scene['props'],
     firstLampZ: 0,
     cameraX: 0, cameraLift: 0, shake: 0, project: (x: number, y: number, z: number) => [screenX(x, z), screenY(y, z)],
@@ -275,10 +282,10 @@ function drawTrack(scene: Scene, render: Float32Array) {
 function drawLightPools(scene: Scene) {
   const { context, sprites } = scene;
   beginGlow(context);
-  // each pool is an ellipse 4.8 m deep and ±3.6 m across (platform edge and outer lane); the pool of a lamp passing over
+  // each pool is a soft ellipse 5.4 m deep and ±4.2 m across (platform edge and outer lane); the pool of a lamp passing over
   // the camera fades out once the runner has passed it (it would cover a big part of the screen bottom, and blending
   // pixels is the costly part)
-  const reach = 4.8;
+  const reach = 5.4;
   for (let z = -lampOffset; z < 72; z += LAMP_SPACING) {
     if (z < -4) continue;
     const top = screenY(0, z + reach), bottom = screenY(0, Math.max(NEAREST_Z + 0.05, z - reach));
@@ -288,7 +295,7 @@ function drawLightPools(scene: Scene) {
     const scale = scaleAt(Math.max(z, NEAREST_Z + 0.05));
     for (const side of [-1, 1]) {
       const middle = screenX(side * LAMP_X, z);
-      const halfWidth = 3.6 * scale;
+      const halfWidth = 4.2 * scale;
       context.drawImage(sprites.pool, middle - halfWidth, top, halfWidth * 2, bottom - top);
     }
   }
@@ -321,7 +328,7 @@ function drawLamps(scene: Scene) {
   beginGlow(context);
   for (let z = -lampOffset; z < 64; z += LAMP_SPACING) {
     if (z < NEAREST_Z + 0.6) continue;
-    const size = Math.max(7, 2.7 * scaleAt(z));
+    const size = Math.max(7, 3.2 * scaleAt(z));
     context.globalAlpha = z > 40 ? Math.max(0, (64 - z) / 24) : 1; // the far lamps keep just their bulbs
     for (const side of [-1, 1]) context.drawImage(sprites.halo, screenX(side * LAMP_X, z) - size / 2, screenY(LAMP_HEIGHT - 0.05, z) - size / 2, size, size);
   }
@@ -366,20 +373,32 @@ function drawBuildings(scene: Scene, render: Float32Array) {
         context.beginPath();
         sideQuad(context, inner, tall - 0.45, tall, z0, z1);
         context.fill();
-        context.fillStyle = 'rgba(18,22,50,0.42)';
+        const litShare = z0 < 24 ? 0.18 : z0 < 50 ? 0.24 : 0.3;
+        context.fillStyle = 'rgba(36,36,72,0.28)';
         context.beginPath();
         let pane = 0;
         for (let floor = 1.6; floor < tall - 1.2; floor += 2.8) {
-          for (let along = z0 + 1.2; along < z1 - 1.6; along += 3.2) if (hash(seed * 97 + pane++) >= 0.32) sideQuad(context, inner, floor, floor + 1.5, along, along + 1.8);
+          for (let along = z0 + 1.2; along < z1 - 1.6; along += 3.2) if (hash(seed * 97 + pane++) >= litShare) sideQuad(context, inner, floor, floor + 1.5, along, along + 1.8);
         }
         context.fill();
-        context.fillStyle = fog < 4 ? 'rgba(255,198,120,0.8)' : 'rgba(255,198,120,0.5)';
+        // lit rooms: a muted amber in one of three tones per building, with a softer warm core low in the pane (a gentle
+        // gradient instead of a flat block); fewer near the camera, where windows are big
+        context.fillStyle = LIT_WINDOWS[Math.floor(hash(seed * 31 + 7) * LIT_WINDOWS.length)][fog < 4 ? 0 : 1];
         context.beginPath();
         pane = 0;
         for (let floor = 1.6; floor < tall - 1.2; floor += 2.8) {
-          for (let along = z0 + 1.2; along < z1 - 1.6; along += 3.2) if (hash(seed * 97 + pane++) < 0.32) sideQuad(context, inner, floor, floor + 1.5, along, along + 1.8);
+          for (let along = z0 + 1.2; along < z1 - 1.6; along += 3.2) if (hash(seed * 97 + pane++) < litShare) sideQuad(context, inner, floor, floor + 1.5, along, along + 1.8);
         }
         context.fill();
+        if (z0 < 70) {
+          context.fillStyle = 'rgba(236,200,150,0.16)';
+          context.beginPath();
+          pane = 0;
+          for (let floor = 1.6; floor < tall - 1.2; floor += 2.8) {
+            for (let along = z0 + 1.2; along < z1 - 1.6; along += 3.2) if (hash(seed * 97 + pane++) < litShare) sideQuad(context, inner, floor + 0.15, floor + 0.85, along + 0.25, along + 1.55);
+          }
+          context.fill();
+        }
       }
     }
   }
@@ -555,7 +574,7 @@ function drawTrain(scene: Scene, x: number, near: number, far: number, colorInde
       flatQuad(context, left, right, TRAIN_HEIGHT, car, end);
       context.fill();
     }
-    context.fillStyle = 'rgba(255,240,220,0.16)';
+    context.fillStyle = 'rgba(240,232,220,0.1)';
     context.beginPath();
     flatQuad(context, left + 0.12, left + 0.3, TRAIN_HEIGHT + 0.005, near, far);
     flatQuad(context, right - 0.3, right - 0.12, TRAIN_HEIGHT + 0.005, near, far);
@@ -584,11 +603,11 @@ function drawTrain(scene: Scene, x: number, near: number, far: number, colorInde
     sideQuad(context, sideX, 0, 0.42, near, far);
     context.fill();
     if (near < 110) {
-      context.fillStyle = 'rgba(255,244,226,0.2)';
+      context.fillStyle = 'rgba(240,232,220,0.1)';
       context.beginPath();
       sideQuad(context, sideX, 1.15, 1.35, near, far);
       context.fill();
-      context.fillStyle = fog < 4 ? 'rgba(255,212,140,0.88)' : 'rgba(255,212,140,0.6)';
+      context.fillStyle = fog < 4 ? 'rgba(228,192,144,0.58)' : 'rgba(228,192,144,0.4)';
       context.beginPath();
       for (let z = near + 1.1; z < far - 1.5; z += 2.2) {
         if ((z - near) % CAR_LENGTH > CAR_LENGTH - 1.6) continue;
@@ -612,12 +631,12 @@ function drawTrain(scene: Scene, x: number, near: number, far: number, colorInde
     context.beginPath();
     frontRect(context, left, right, 0, 0.42, near);
     context.fill();
-    context.fillStyle = 'rgba(255,244,226,0.22)';
+    context.fillStyle = 'rgba(240,232,220,0.1)';
     context.beginPath();
     frontRect(context, left, right, 1.15, 1.35, near);
     context.fill();
     // the cab window: dark glass with a faint warm glow from inside
-    context.fillStyle = 'rgba(30,36,70,0.88)';
+    context.fillStyle = 'rgba(46,48,88,0.78)';
     context.beginPath();
     frontRect(context, left + 0.3, right - 0.3, 1.75, 2.85, near);
     context.fill();
@@ -633,10 +652,10 @@ function drawTrain(scene: Scene, x: number, near: number, far: number, colorInde
       const lightX = screenX(x + side * 0.7, near);
       if (isMoving) {
         glowAt(context, sprites.whiteGlow, lightX, lightY, Math.max(10, lightRadius * (13 + Math.sin(time * 10))));
-        context.fillStyle = '#fffbe8';
+        context.fillStyle = '#efe6d2';
       } else {
         if (near < 120) glowAt(context, sprites.redGlow, lightX, lightY, lightRadius * 6);
-        context.fillStyle = '#ff8a80';
+        context.fillStyle = '#e09690';
       }
       context.beginPath(); context.arc(lightX, lightY, lightRadius, 0, Math.PI * 2); context.fill();
     }
@@ -645,7 +664,7 @@ function drawTrain(scene: Scene, x: number, near: number, far: number, colorInde
       const blink = Math.sin(time * 9) > 0;
       const lampX = screenX(x, near), lampY = screenY(TRAIN_HEIGHT + 0.15, near);
       if (blink) glowAt(context, sprites.redGlow, lampX, lampY, 1.2 * scale);
-      context.fillStyle = blink ? '#ff9f8a' : '#b88a90';
+      context.fillStyle = blink ? '#e8a294' : '#a88a92';
       context.beginPath(); context.arc(lampX, lampY, 0.17 * scale, 0, Math.PI * 2); context.fill();
     }
   }
@@ -718,7 +737,7 @@ function drawLowBarrier(scene: Scene, x: number, near: number) {
     frontRect(context, x - TRAIN_HALF_WIDTH + index * segment, x - TRAIN_HALF_WIDTH + (index + 1) * segment, 0.5, LOW_BARRIER_HEIGHT, near);
     context.fill();
   }
-  context.fillStyle = 'rgba(255,246,230,0.3)';
+  context.fillStyle = 'rgba(240,232,220,0.16)';
   context.beginPath();
   flatQuad(context, x - TRAIN_HALF_WIDTH, x + TRAIN_HALF_WIDTH, LOW_BARRIER_HEIGHT, near, near + 0.2);
   context.fill();
@@ -757,7 +776,7 @@ function drawHighBarrier(scene: Scene, x: number, near: number, time: number) {
   // a blinking warning lamp on top
   const blink = Math.sin(time * 6 + x) > 0;
   if (blink && near < 120) glowAt(context, sprites.halo, screenX(x, near), screenY(3.12, near), 1.1 * scale);
-  context.fillStyle = blink ? '#ffc56b' : '#a89a80';
+  context.fillStyle = blink ? '#e6c48c' : '#a09584';
   context.beginPath(); context.arc(screenX(x, near), screenY(3.12, near), 0.13 * scale, 0, Math.PI * 2); context.fill();
 }
 
@@ -864,7 +883,7 @@ function drawRunner(scene: Scene, render: Float32Array, time: number) {
   }
 }
 
-const HOODIE = '#4fb3a9', HOODIE_DARK = '#3d968e', SHORTS = '#5a6b8f', SKIN = '#e9b48f', HAIR = '#6b4a3a', CAP = '#f39c7f', PACK = '#f6cf6a', SHOE = '#ffffff';
+const HOODIE = '#4fb3a9', HOODIE_DARK = '#3d968e', SHORTS = '#5a6b8f', SKIN = '#dcae92', HAIR = '#6b4a3a', CAP = '#e8987f', PACK = '#dab86e', SHOE = '#dedae8';
 
 function limb(context: CanvasRenderingContext2D, fromX: number, fromY: number, toX: number, toY: number, width: number, color: string) {
   context.strokeStyle = color;
@@ -1007,13 +1026,13 @@ export function addSparkles(scene: Scene, count: number, color: number) {
   }
 }
 
-export function addPopup(scene: Scene, text: string, color = '#fff3c4', size = 1) {
+export function addPopup(scene: Scene, text: string, color = '#f0e4c6', size = 1) {
   if (scene.popups.length >= POPUP_CAPACITY) scene.popups.shift();
   const x = (scene.runnerLeft + scene.runnerRight) / 2 + (Math.random() - 0.5) * (scene.runnerRight - scene.runnerLeft);
   scene.popups.push({ text, x, y: scene.runnerTop - 6, age: 0, life: 0.8, size, color });
 }
 
-const SPARKLE_COLORS = ['#ffe28a', '#ffffff', '#b8ecff', '#d6c4ff'];
+const SPARKLE_COLORS = ['#ecd69a', '#ece8f6', '#b8dcf0', '#d0c4f0'];
 
 function drawEffects(scene: Scene, render: Float32Array, time: number, seconds: number) {
   const { context, width, height } = scene;
@@ -1024,7 +1043,7 @@ function drawEffects(scene: Scene, render: Float32Array, time: number, seconds: 
   if (strength > 0.02 && render[RenderSlot.phase] === Phase.Playing) {
     const vanishX = centreX - (cameraX * focal) / 200;
     const lines = Math.min(18, Math.floor(6 + strength * 10));
-    context.strokeStyle = `rgba(255,255,255,${Math.min(0.5, 0.18 + strength * 0.25).toFixed(2)})`;
+    context.strokeStyle = `rgba(226,224,244,${Math.min(0.32, 0.12 + strength * 0.16).toFixed(2)})`;
     context.lineWidth = Math.max(1, width / 500);
     context.beginPath();
     const reach = Math.hypot(width, height);

@@ -1,5 +1,5 @@
-// Metro Dash smoke test: hub card (wasm not loaded on the hub), lazy wasm load, the night look (dark overall, warm lamp
-// pools and lamp-lit objects measurably brighter than between lamps), the start screen and controls card, lane
+// Metro Dash smoke test: hub card (wasm not loaded on the hub), lazy wasm load, the soft night look (dark overall, a narrow
+// brightness spread, gentle warm lamp pools and lamp-lit objects measurably brighter than between lamps), the start screen and controls card, lane
 // changes with keys and mouse swipes (one press or drag = one lane even when held or dragged far, auto-repeat ignored,
 // two quick taps = two lanes, snapped fast), a jump clearing a low barrier, a roll under a high
 // barrier, coins (and coins on train roofs drawn above the coach), power-ups (magnet, super sneakers, 2×, hoverboard saving a crash), a side stumble then caught, a head-on
@@ -302,7 +302,13 @@ try {
       };
       const all = context.getImageData(0, 0, canvas.width, canvas.height).data;
       let total = 0, count = 0;
-      for (let i = 0; i < all.length; i += 4 * 17) { total += 0.2126 * all[i] + 0.7152 * all[i + 1] + 0.0722 * all[i + 2]; count++; }
+      const levels = [];
+      for (let i = 0; i < all.length; i += 4 * 17) {
+        const level = 0.2126 * all[i] + 0.7152 * all[i + 1] + 0.0722 * all[i + 2];
+        total += level; count++; levels.push(level);
+      }
+      levels.sort((a, b) => a - b);
+      const percentile = fraction => levels[Math.floor(levels.length * fraction)];
       let lamp = scene().firstLampZ;
       while (lamp < 10) lamp += 16;
       const barriers = [];
@@ -311,7 +317,7 @@ try {
       const aligned = barriers.length === 2 && Math.abs(barriers[0] - lamp) < 0.6;
       return {
         aligned, lamp, barriers,
-        average: total / count,
+        average: total / count, p5: percentile(0.05), p95: percentile(0.95), p99: percentile(0.99),
         poolLeft: luminance(-5.6, 0.35, lamp), gapLeft: luminance(-5.6, 0.35, lamp + 8),
         poolRight: luminance(5.6, 0.35, lamp), gapRight: luminance(5.6, 0.35, lamp + 8),
         litBoard: aligned ? luminance(-0.96, 0.72, barriers[0]) : 0, darkBoard: aligned ? luminance(-0.96, 0.72, barriers[1]) : 0,
@@ -321,10 +327,17 @@ try {
     if (!lighting.aligned) await page.keyboard.press('p');
   }
   const fixed = value => value.toFixed(0);
-  check(lighting.average < 105, `a night scene: dark overall (average brightness ${fixed(lighting.average)} of 255)`);
-  check(lighting.poolLeft > lighting.gapLeft * 1.25 && lighting.poolRight > lighting.gapRight * 1.25,
-    `warm pools under the street lamps: platform ${fixed(lighting.poolLeft)}/${fixed(lighting.poolRight)} under a lamp vs ${fixed(lighting.gapLeft)}/${fixed(lighting.gapRight)} between lamps`);
-  check(lighting.litBoard > lighting.darkBoard * 1.25, `a barrier under a lamp is lit brighter than one between lamps (${fixed(lighting.litBoard)} vs ${fixed(lighting.darkBoard)})`);
+  check(lighting.average < 100, `a night scene: dark overall (average brightness ${fixed(lighting.average)} of 255)`);
+  // soft contrast: no near-black, no glare, a narrow spread (the first night look measured p5 36, p95 174, p99 233 here)
+  check(lighting.p5 >= 38 && lighting.p95 - lighting.p5 <= 95 && lighting.p99 <= 200,
+    `soft, low-contrast night: brightness p5 ${fixed(lighting.p5)}, p95 ${fixed(lighting.p95)} (spread ${fixed(lighting.p95 - lighting.p5)}), p99 ${fixed(lighting.p99)}`);
+  const ratio = (lit, dark) => lit / dark;
+  const poolRatio = Math.min(ratio(lighting.poolLeft, lighting.gapLeft), ratio(lighting.poolRight, lighting.gapRight));
+  check(poolRatio > 1.12 && poolRatio < 1.7,
+    `gentle warm pools under the street lamps: platform ${fixed(lighting.poolLeft)}/${fixed(lighting.poolRight)} under a lamp vs ${fixed(lighting.gapLeft)}/${fixed(lighting.gapRight)} between lamps (×${poolRatio.toFixed(2)})`);
+  const boardRatio = ratio(lighting.litBoard, lighting.darkBoard);
+  check(boardRatio > 1.2 && boardRatio < 1.75 && lighting.litBoard < 200,
+    `a barrier under a lamp is lit brighter than one between lamps, gently (${fixed(lighting.litBoard)} vs ${fixed(lighting.darkBoard)}, ×${boardRatio.toFixed(2)})`);
   await page.keyboard.press('p');
 
   // ---------- coins ----------
