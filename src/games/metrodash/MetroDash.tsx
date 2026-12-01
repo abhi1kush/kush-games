@@ -117,7 +117,11 @@ function MetroDashGame({ memory }: { memory: WebAssembly.Memory }) {
     if (!new URLSearchParams(window.location.search).has('metroTest')) return;
     perfRef.current = { workMilliseconds: new Float64Array(2400), frameMilliseconds: new Float64Array(2400), count: 0 };
     const testWindow = window as unknown as { __metroTest?: unknown };
-    testWindow.__metroTest = { game: gameRef.current, render: readRender, perf: perfRef.current, scene: () => sceneRef.current };
+    testWindow.__metroTest = {
+      game: gameRef.current, render: readRender, perf: perfRef.current, scene: () => sceneRef.current,
+      /** Redraw the current state now (also while paused), for pixel checks. */
+      draw: () => { const scene = sceneRef.current; if (scene) drawScene(scene, readRender(), performance.now() / 1000, 0); },
+    };
     return () => { delete testWindow.__metroTest; };
   }, [readRender]);
 

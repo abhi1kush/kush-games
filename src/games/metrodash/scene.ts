@@ -8,7 +8,7 @@
  * speed lines. Lighting: street lamps every LAMP_SPACING metres on both platforms light whatever is near them (see
  * `lampLight`); everything else gets dim, cool moonlight. Glows are added with the 'lighter' blend.
  */
-import { BUILDING_COLORS, createHaze, createSky, FOG_LEVELS, LIGHT_LEVELS, litRamp, PALETTE, type RGB, type Sprites, TRAIN_COLORS } from './art';
+import { BUILDING_COLORS, createHaze, createSky, FOG_LEVELS, LIGHT_LEVELS, litRamp, OBSTACLE_HAZE, OBSTACLE_MIN_LIGHT, PALETTE, type RGB, type Sprites, TRAIN_COLORS } from './art';
 import {
   CrashReason, EntityField, EntityKind, HIGH_BARRIER_BOTTOM, LANE_WIDTH, LOW_BARRIER_HEIGHT, MAX_ENTITIES, Motion, Phase, RenderSlot, SCENERY_BLOCK,
   SIGN_BOTTOM, SIGN_TOP, TRAIN_HALF_WIDTH, TRAIN_HEIGHT, CAR_LENGTH,
@@ -17,7 +17,6 @@ import {
 export const CAMERA_BACK = 6.2;
 const NEAR = 0.45;
 const VIEW = 175;
-const FADE_FROM = 135;
 const SLEEPER_SPACING = 1.25;
 const SLEEPER_DISTANCE = 75;
 const RAIL_GAUGE = 0.72;
@@ -41,6 +40,9 @@ const PARTICLE_STRIDE = 7; // x, y, vx, vy, age, life, kind
 const POPUP_CAPACITY = 6;
 const SKY_MARGIN = 60;
 
+/** An obstacle's lit colour ramp: barely any haze and a light floor, so it reads at any distance and between lamps. */
+const solidRamp = (color: RGB, factor = 1) => litRamp(color, factor, OBSTACLE_HAZE, OBSTACLE_MIN_LIGHT);
+
 /** Lit building windows: muted ambers (near, far), never a saturated orange. */
 const LIT_WINDOWS = [
   ['rgba(220,178,128,0.6)', 'rgba(220,178,128,0.4)'],
@@ -50,8 +52,8 @@ const LIT_WINDOWS = [
 
 /** Props, lit like the trains. */
 const PROP_COLORS = {
-  pole: [150, 160, 182], white: [226, 222, 216], coral: [241, 154, 138], yellow: [244, 207, 111], navy: [95, 113, 146], teal: [95, 181, 160],
-  rampTop: [227, 178, 124], rampSide: [185, 135, 90], rampStripe: [230, 222, 206],
+  pole: [150, 160, 182], white: [226, 222, 216], coral: [241, 154, 138], yellow: [244, 207, 111], navy: [120, 138, 180], teal: [95, 181, 160],
+  rampTop: [236, 198, 150], rampSide: [196, 150, 108], rampStripe: [230, 222, 206],
 } satisfies Record<string, RGB>;
 
 export interface Popup { text: string; x: number; y: number; age: number; life: number; size: number; color: string }
@@ -109,10 +111,10 @@ export function createScene(context: CanvasRenderingContext2D, width: number, he
     context, width, height, focal, horizonY, cameraHeight, sprites,
     sky: createSky(width, horizonY, SKY_MARGIN, height),
     haze: createHaze(width, height * 0.08 + 2),
-    trainRamps: TRAIN_COLORS.map(color => ({ body: litRamp(color), side: litRamp(color, 0.8), dark: litRamp(color, 0.5),
-      roof: litRamp([Math.min(255, color[0] * 0.55 + 112), Math.min(255, color[1] * 0.55 + 112), Math.min(255, color[2] * 0.55 + 112)], 1.05) })),
+    trainRamps: TRAIN_COLORS.map(color => ({ body: solidRamp(color), side: solidRamp(color, 0.82), dark: solidRamp(color, 0.64),
+      roof: solidRamp([Math.min(255, color[0] * 0.55 + 112), Math.min(255, color[1] * 0.55 + 112), Math.min(255, color[2] * 0.55 + 112)], 1.05) })),
     buildingRamps: BUILDING_COLORS.map(color => ({ wall: litRamp(color, 0.7, 0.85), end: litRamp(color, 0.84, 0.85) })),
-    props: Object.fromEntries(Object.entries(PROP_COLORS).map(([name, color]) => [name, litRamp(color)])) as Scene['props'],
+    props: Object.fromEntries(Object.entries(PROP_COLORS).map(([name, color]) => [name, solidRamp(color)])) as Scene['props'],
     firstLampZ: 0,
     cameraX: 0, cameraLift: 0, shake: 0, project: (x: number, y: number, z: number) => [screenX(x, z), screenY(y, z)],
     sortKeys: new Float32Array(MAX_ENTITIES + 2), surfaceUnder: new Float32Array(MAX_ENTITIES), sortOrder: new Int16Array(MAX_ENTITIES + 2),
@@ -178,6 +180,14 @@ function flatQuad(context: CanvasRenderingContext2D, left: number, right: number
 function frontRect(context: CanvasRenderingContext2D, left: number, right: number, bottom: number, top: number, z: number) {
   const x0 = screenX(left, z), x1 = screenX(right, z), y0 = screenY(top, z), y1 = screenY(bottom, z);
   context.rect(x0, y0, x1 - x0, y1 - y0);
+}
+
+/** A soft light rim (stroke the current path) so an obstacle's silhouette reads against the night at any distance. */
+const RIM = 'rgba(232,228,250,0.4)';
+function rim(context: CanvasRenderingContext2D, near: number) {
+  context.strokeStyle = RIM;
+  context.lineWidth = Math.min(2.5, Math.max(1, scaleAt(Math.max(near, 0)) * 0.03));
+  context.stroke();
 }
 
 const hash = (value: number) => {
@@ -500,7 +510,8 @@ function glowAt(context: CanvasRenderingContext2D, sprite: HTMLCanvasElement, x:
   endGlow(context);
 }
 
-function drawEntity(scene: Scene, render: Float32Array, base: number, time: number) {
+/** One entity from the render list (exported for tests). */
+export function drawEntity(scene: Scene, render: Float32Array, base: number, time: number) {
   const { context } = scene;
   const kind = render[base + EntityField.kind] as EntityKind;
   const x = render[base + EntityField.x];
@@ -508,9 +519,8 @@ function drawEntity(scene: Scene, render: Float32Array, base: number, time: numb
   const near = render[base + EntityField.near];
   const far = render[base + EntityField.far];
   const variant = render[base + EntityField.variant];
-  const fade = near > FADE_FROM ? Math.max(0, (VIEW - near) / (VIEW - FADE_FROM)) : 1;
-  if (fade <= 0) return;
-  context.globalAlpha = fade;
+  // obstacles, coins and power-ups are always drawn solid (no fade-in far away): far off they are just small
+  context.globalAlpha = 1;
   switch (kind) {
     case EntityKind.Train: case EntityKind.MovingTrain: drawTrain(scene, x, near, far, kind === EntityKind.MovingTrain ? 4 : variant % 4, kind === EntityKind.MovingTrain, time); break;
     case EntityKind.Ramp: drawRamp(scene, x, near, far); break;
@@ -619,6 +629,10 @@ function drawTrain(scene: Scene, x: number, near: number, far: number, colorInde
       for (let z = near + CAR_LENGTH; z < far - 0.5; z += CAR_LENGTH) sideQuad(context, sideX, 0.3, TRAIN_HEIGHT, z - 0.12, z + 0.12);
       context.fill();
     }
+    context.beginPath();
+    context.moveTo(screenX(sideX, start), screenY(TRAIN_HEIGHT, start));
+    context.lineTo(screenX(sideX, far), screenY(TRAIN_HEIGHT, far));
+    rim(context, start);
   }
   // the front
   if (near > NEAREST_Z) {
@@ -644,6 +658,9 @@ function drawTrain(scene: Scene, x: number, near: number, far: number, colorInde
     context.beginPath();
     frontRect(context, left + 0.3, right - 0.3, 1.75, 2.2, near);
     context.fill();
+    context.beginPath();
+    frontRect(context, left, right, 0, TRAIN_HEIGHT, near);
+    rim(context, near);
     // headlights on a train coming at you, red tail lights on a parked one
     const scale = scaleAt(near);
     const lightY = screenY(0.8, near);
@@ -698,6 +715,7 @@ function drawRamp(scene: Scene, x: number, near: number, far: number) {
   context.lineTo(screenX(left, far), screenY(TRAIN_HEIGHT, far));
   context.closePath();
   context.fill();
+  rim(context, z0);
   // planks and two pale guide stripes
   context.strokeStyle = 'rgba(40,24,30,0.35)';
   context.lineWidth = Math.max(1, scaleAt(Math.max(near, 0)) * 0.05);
@@ -741,6 +759,9 @@ function drawLowBarrier(scene: Scene, x: number, near: number) {
   context.beginPath();
   flatQuad(context, x - TRAIN_HALF_WIDTH, x + TRAIN_HALF_WIDTH, LOW_BARRIER_HEIGHT, near, near + 0.2);
   context.fill();
+  context.beginPath();
+  frontRect(context, x - TRAIN_HALF_WIDTH, x + TRAIN_HALF_WIDTH, 0.5, LOW_BARRIER_HEIGHT, near);
+  rim(context, near);
 }
 
 function drawHighBarrier(scene: Scene, x: number, near: number, time: number) {
@@ -760,6 +781,9 @@ function drawHighBarrier(scene: Scene, x: number, near: number, time: number) {
     frontRect(context, x - TRAIN_HALF_WIDTH + index * segment, x - TRAIN_HALF_WIDTH + (index + 1) * segment, HIGH_BARRIER_BOTTOM + 0.12, HIGH_BARRIER_BOTTOM + 0.85, near);
     context.fill();
   }
+  context.beginPath();
+  frontRect(context, x - TRAIN_HALF_WIDTH, x + TRAIN_HALF_WIDTH, HIGH_BARRIER_BOTTOM + 0.12, HIGH_BARRIER_BOTTOM + 0.85, near);
+  rim(context, near);
   // "duck" chevrons under the board
   context.fillStyle = shade(props.white, level, fog);
   context.beginPath();
@@ -796,6 +820,7 @@ function drawSign(scene: Scene, x: number, near: number) {
   context.beginPath();
   frontRect(context, x - 0.95, x + 0.95, SIGN_BOTTOM + 0.1, SIGN_TOP, near);
   context.fill();
+  rim(context, near);
   context.strokeStyle = shade(props.white, level, fog);
   const scale = scaleAt(near);
   context.lineWidth = Math.max(1, 0.06 * scale);

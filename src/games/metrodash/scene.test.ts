@@ -1,0 +1,73 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { EntityField, EntityKind, RenderSlot } from './engine';
+
+/** A canvas 2D context stand-in that records every draw call with the alpha and blend it was made with. */
+interface DrawCall { method: string; alpha: number; blend: string; fill: unknown }
+function fakeContext(calls: DrawCall[] | null) {
+  const state: Record<string, unknown> = { globalAlpha: 1, globalCompositeOperation: 'source-over', fillStyle: '#000', strokeStyle: '#000' };
+  const gradient = { addColorStop: () => undefined };
+  const draws = new Set(['fill', 'stroke', 'fillRect', 'drawImage', 'fillText', 'strokeText']);
+  return new Proxy(state, {
+    get(target, key: string) {
+      if (key in target) return target[key];
+      if (key === 'createLinearGradient' || key === 'createRadialGradient') return () => gradient;
+      if (key === 'measureText') return () => ({ width: 0 });
+      return () => {
+        if (calls && draws.has(key)) calls.push({ method: key, alpha: target.globalAlpha as number, blend: target.globalCompositeOperation as string, fill: target.fillStyle });
+        return undefined;
+      };
+    },
+    set(target, key: string, value) { target[key] = value; return true; },
+  }) as unknown as CanvasRenderingContext2D;
+}
+
+let scene: typeof import('./scene');
+let art: typeof import('./art');
+beforeAll(async () => {
+  const fakeCanvas = () => { const canvas = { width: 0, height: 0, getContext: () => fakeContext(null) }; return canvas; };
+  (globalThis as unknown as { document: unknown }).document = { createElement: fakeCanvas };
+  scene = await import('./scene');
+  art = await import('./art');
+});
+
+describe('Metro Dash obstacles stay solid', () => {
+  it('every obstacle, coin and power-up is drawn fully opaque from far away to behind the camera', () => {
+    const calls: DrawCall[] = [];
+    const context = fakeContext(calls);
+    const view = scene.createScene(context, 1040, 650, art.createSprites());
+    const render = new Float32Array(RenderSlot.length);
+    render[RenderSlot.phase] = 1;
+    scene.drawScene(view, render, 0, 0); // sets up the projection for this canvas size
+    const base = RenderSlot.entities;
+    const kinds = [EntityKind.Train, EntityKind.MovingTrain, EntityKind.Ramp, EntityKind.LowBarrier, EntityKind.HighBarrier, EntityKind.Sign,
+      EntityKind.Coin, EntityKind.Magnet, EntityKind.Sneakers, EntityKind.Multiplier, EntityKind.Hoverboard];
+    for (const kind of kinds) {
+      for (let near = -4; near <= 175; near += 3) {
+        const length = kind === EntityKind.Train || kind === EntityKind.MovingTrain ? 26 : kind === EntityKind.Ramp ? 7 : 0;
+        render[base + EntityField.kind] = kind;
+        render[base + EntityField.x] = 0;
+        render[base + EntityField.y] = kind >= EntityKind.Coin ? 0.8 : 0;
+        render[base + EntityField.near] = near;
+        render[base + EntityField.far] = near + length;
+        calls.length = 0;
+        scene.drawEntity(view, render, base, 1.5);
+        // additive glows (lights, coin shine) may be partly transparent; the object itself never is
+        const solid = calls.filter(call => call.blend === 'source-over');
+        if (near >= 0) expect(solid.length, `kind ${kind} at ${near} m is drawn`).toBeGreaterThan(0);
+        for (const call of solid) expect(call.alpha, `kind ${kind} at ${near} m: ${call.method}`).toBe(1);
+      }
+    }
+  });
+
+  it('obstacle colours keep at most 15% haze and some lamp light between lamps', () => {
+    expect(art.OBSTACLE_HAZE).toBeLessThanOrEqual(0.15);
+    expect(art.OBSTACLE_MIN_LIGHT).toBeGreaterThan(0.3);
+    const parse = (color: string) => color.match(/\d+/g)!.map(Number);
+    const luminance = ([red, green, blue]: number[]) => 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    const ramp = art.litRamp([226, 222, 216], 1, art.OBSTACLE_HAZE, art.OBSTACLE_MIN_LIGHT);
+    // the farthest, darkest (between lamps) white board is still clearly brighter than the night ground
+    const farDark = luminance(parse(ramp[art.FOG_LEVELS - 1]));
+    const ground = luminance(parse(art.PALETTE.ground.replace('#', '').match(/../g)!.map(hex => String(parseInt(hex, 16))).join(',')));
+    expect(farDark).toBeGreaterThan(ground + 30);
+  });
+});

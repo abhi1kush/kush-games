@@ -1,5 +1,6 @@
 // Metro Dash smoke test: hub card (wasm not loaded on the hub), lazy wasm load, the soft night look (dark overall, a narrow
-// brightness spread, gentle warm lamp pools and lamp-lit objects measurably brighter than between lamps), the start screen and controls card, lane
+// brightness spread, gentle warm lamp pools and lamp-lit objects measurably brighter than between lamps), solid
+// obstacles (far away and between lamps they still stand out from the background and the track), the start screen and controls card, lane
 // changes with keys and mouse swipes (one press or drag = one lane even when held or dragged far, auto-repeat ignored,
 // two quick taps = two lanes, snapped fast), a jump clearing a low barrier, a roll under a high
 // barrier, coins (and coins on train roofs drawn above the coach), power-ups (magnet, super sneakers, 2×, hoverboard saving a crash), a side stumble then caught, a head-on
@@ -339,6 +340,52 @@ try {
   check(boardRatio > 1.2 && boardRatio < 1.75 && lighting.litBoard < 200,
     `a barrier under a lamp is lit brighter than one between lamps, gently (${fixed(lighting.litBoard)} vs ${fixed(lighting.darkBoard)}, ×${boardRatio.toFixed(2)})`);
   await page.keyboard.press('p');
+
+  // ---------- obstacles stay solid: far away and between lamps they still stand out from what is behind them ----------
+  // (each obstacle is drawn, then the same pixels without it; the old look faded far obstacles to 0–6 levels apart)
+  await freshRun(page);
+  await page.keyboard.press('p');
+  await waitFor(async () => await page.getByTestId('metro-dash').getAttribute('data-paused') === 'true', 1000);
+  const solid = await page.evaluate(() => {
+    const { game, scene, draw } = window.__metroTest;
+    const canvas = document.querySelector('[data-testid="metro-canvas"]');
+    const context = canvas.getContext('2d');
+    const luminance = (x, y, z, radius) => {
+      const [px, py] = scene().project(x, y, z);
+      const pixels = context.getImageData(Math.round(px) - radius, Math.round(py) - radius, radius * 2 + 1, radius * 2 + 1).data;
+      let sum = 0;
+      for (let i = 0; i < pixels.length; i += 4) sum += 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
+      return sum / (pixels.length / 4);
+    };
+    game.debug_clear_track();
+    draw();
+    let lamp = scene().firstLampZ;
+    while (lamp < 14) lamp += 16;
+    const between = lamp + 8;
+    // [label, kind, z, sample height, length]
+    const cases = [
+      ['a train at 160 m', 0, 160, 1.0, 26], ['a train at 172 m', 0, 172, 1.0, 26], ['a low barrier at 165 m', 3, 165, 0.75, 0],
+      ['a high barrier at 160 m', 4, 160, 1.65, 0], ['a sign at 160 m', 5, 160, 1.95, 0],
+      ['a train between lamps', 0, between, 1.0, 26], ['a low barrier between lamps', 3, between, 0.75, 0],
+      ['a high barrier between lamps', 4, between, 1.65, 0], ['a sign between lamps', 5, between, 1.95, 0], ['a ramp between lamps', 2, between, 1.6, 7],
+    ];
+    return cases.map(([label, kind, z, y, length]) => {
+      const sampleZ = kind === 2 ? z + 3.5 : z + 0.01;
+      const radius = z > 100 ? 0 : 2;
+      game.debug_clear_track(); game.debug_spawn(kind, 1, z, 0, length); draw();
+      const obstacle = luminance(0, y, sampleZ, radius);
+      game.debug_clear_track(); draw();
+      const background = luminance(0, y, sampleZ, radius);
+      const track = luminance(0, 0.02, z - 0.6, radius);
+      return { label, far: z > 100, obstacle, background, track };
+    });
+  });
+  await page.keyboard.press('p');
+  for (const { label, far, obstacle, background, track } of solid) {
+    const contrast = Math.abs(obstacle - background);
+    check(contrast >= (far ? 20 : 28) && obstacle >= track,
+      `${label} is solid and stands out: ${obstacle.toFixed(0)} vs ${background.toFixed(0)} behind it (${contrast.toFixed(0)} apart), track ${track.toFixed(0)}`);
+  }
 
   // ---------- coins ----------
   await freshRun(page);

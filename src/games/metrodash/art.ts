@@ -51,11 +51,18 @@ export const LIGHT_LEVELS = 7;
 const MOONLIGHT: RGB = [0.27, 0.31, 0.54];
 /** A soft warm lamp at full strength (added on top of the moonlight; gentle, so lit and unlit stay close). */
 const LAMPLIGHT: RGB = [0.5, 0.4, 0.26];
-/** A lit colour ramp: index `level * FOG_LEVELS + fog`. */
-export function litRamp(color: RGB, factor = 1, maxHaze = 0.8): string[] {
+/** Obstacles (trains, barriers, signs, ramps) stay solid and readable at every distance: at most this much haze… */
+export const OBSTACLE_HAZE = 0.15;
+/** …and never darker than this share of the lamp light, even halfway between two lamps. */
+export const OBSTACLE_MIN_LIGHT = 0.5;
+/**
+ * A lit colour ramp: index `level * FOG_LEVELS + fog`. `minLight` (0 … 1) is the least lamp light the surface gets
+ * (obstacles keep some, so they never sink into the dark between lamps).
+ */
+export function litRamp(color: RGB, factor = 1, maxHaze = 0.8, minLight = 0): string[] {
   const ramp: string[] = [];
   for (let level = 0; level < LIGHT_LEVELS; level++) {
-    const lamp = level / (LIGHT_LEVELS - 1);
+    const lamp = minLight + (1 - minLight) * (level / (LIGHT_LEVELS - 1));
     const lit: RGB = [0, 1, 2].map(index => Math.min(255, color[index] * factor * (MOONLIGHT[index] + LAMPLIGHT[index] * lamp))) as unknown as RGB;
     for (let fog = 0; fog < FOG_LEVELS; fog++) ramp.push(hazed(lit, (fog / (FOG_LEVELS - 1)) * maxHaze));
   }
