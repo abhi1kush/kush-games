@@ -1,6 +1,7 @@
 // Metro Dash smoke test: hub card (wasm not loaded on the hub), lazy wasm load, the soft night look (dark overall, a narrow
 // brightness spread, gentle warm lamp pools and lamp-lit objects measurably brighter than between lamps), solid
-// obstacles (far away and between lamps they still stand out from the background and the track), the start screen and controls card, lane
+// obstacles (far away and between lamps they still stand out from the background and the track), dead ends marked (a buffer stop
+// and warning lamps on a parked train with no ramp, a striped oncoming nose, platform edge railings, a roof's drop-off stripe), the start screen and controls card, lane
 // changes with keys and mouse swipes (one press or drag = one lane even when held or dragged far, auto-repeat ignored,
 // two quick taps = two lanes, snapped fast), a jump clearing a low barrier, a roll under a high
 // barrier, coins (and coins on train roofs drawn above the coach), power-ups (magnet, super sneakers, 2×, hoverboard saving a crash), a side stumble then caught, a head-on
@@ -372,7 +373,7 @@ try {
     ];
     return cases.map(([label, kind, z, y, length]) => {
       const sampleZ = kind === 2 ? z + 3.5 : z + 0.01;
-      const radius = z > 100 ? 0 : 2;
+      const radius = z > 100 ? 0 : 5;
       game.debug_clear_track(); game.debug_spawn(kind, 1, z, 0, length); draw();
       const obstacle = luminance(0, y, sampleZ, radius);
       game.debug_clear_track(); draw();
@@ -387,6 +388,105 @@ try {
     check(contrast >= (far ? 20 : 28) && obstacle >= track,
       `${label} is solid and stands out: ${obstacle.toFixed(0)} vs ${background.toFixed(0)} behind it (${contrast.toFixed(0)} apart), track ${track.toFixed(0)}`);
   }
+
+  // ---------- dead ends are marked: a buffer stop and warning lamps on a parked train with no ramp (not on one with a
+  // ramp), a striped nose on an oncoming train, railings along both platforms and a drop-off stripe at a roof's end ----------
+  // (measured with the markers on, off, and against the empty track; near pixels between lamps, and 150 m away)
+  await freshRun(page);
+  await page.keyboard.press('p');
+  await waitFor(async () => await page.getByTestId('metro-dash').getAttribute('data-paused') === 'true', 1000);
+  const deadEnds = await page.evaluate(() => { // (an oncoming nose's stripes are partly washed out by its headlights)
+    const { game, scene, draw } = window.__metroTest;
+    const context = document.querySelector('[data-testid="metro-canvas"]').getContext('2d');
+    const sample = (x, y, z, radius) => {
+      const [px, py] = scene().project(x, y, z);
+      const pixels = context.getImageData(Math.round(px) - radius, Math.round(py) - radius, radius * 2 + 1, radius * 2 + 1).data;
+      const values = [];
+      for (let i = 0; i < pixels.length; i += 4) values.push(0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2]);
+      return values;
+    };
+    const mean = values => values.reduce((sum, value) => sum + value, 0) / values.length;
+    const range = values => Math.max(...values) - Math.min(...values);
+    const maxApart = (a, b) => Math.max(...a.map((value, index) => Math.abs(value - b[index])));
+    let lamp = scene().firstLampZ;
+    while (lamp < 14) lamp += 16;
+    const results = [];
+    for (const [where, z] of [['between lamps', lamp + 8], ['150 m away', 150]]) {
+      const radius = z > 100 ? 0 : 2;
+      const spawnAll = () => {
+        game.debug_clear_track();
+        game.debug_spawn(0, 1, z, 0, 13); // parked, no ramp
+        game.debug_spawn(2, 0, z, 0, 7); game.debug_spawn(0, 0, z + 7, 0, 13); // a ramp up onto a train
+        game.debug_spawn(1, 2, z + 3, 0, 13); // oncoming
+      };
+      // [label, x, y, z, window radius, how to compare: 'peak' (small lamps, lines: the most any pixel changed) or
+      // 'board' (stripes: near, how much more light/dark variation the window has; far, the mean change)]
+      const points = [
+        ['buffer stop', 0, 0.62, z - 0.02, radius, 'board'], ['warning lamp', 0.82, 3.5, z, 1, 'peak'],
+        ['oncoming nose', 2.5, 0.62, z + 2.98, radius, 'board'], ['edge railing', -4.45, 1.3, Math.min(z, 120), 1, 'peak'], // the railing runs out to 140 m
+      ];
+      spawnAll();
+      scene().markDeadEnds = true; draw();
+      const marks = scene().deadEnds.map(mark => `${mark.kind}@${mark.x}`);
+      const on = points.map(([, x, y, pz, r]) => sample(x, y, pz, r));
+      scene().markDeadEnds = false; draw();
+      const off = points.map(([, x, y, pz, r]) => sample(x, y, pz, r));
+      game.debug_clear_track(); scene().markDeadEnds = true; draw();
+      const empty = points.map(([, x, y, pz, r]) => sample(x, y, pz, r));
+      const apart = (a, b, how) => how === 'peak' ? maxApart(a, b) : z > 100 ? Math.abs(mean(a) - mean(b)) : range(a) - range(b);
+      results.push({ where, far: z > 100, marks, points: points.map(([label, , , , , how], index) => ({
+        label,
+        added: apart(on[index], off[index], how),
+        // against the empty track: how far the marker's average is from what is behind it
+        background: label === 'edge railing' ? null : how === 'peak' ? maxApart(on[index], empty[index]) : Math.abs(mean(on[index]) - mean(empty[index])),
+      })) });
+    }
+    scene().markDeadEnds = true;
+    return results;
+  });
+  await page.keyboard.press('p');
+  for (const { where, far, marks, points } of deadEnds) {
+    check(marks.includes('buffer-stop@0') && !marks.some(mark => mark.startsWith('buffer-stop@-2.5')) && marks.includes('oncoming@2.5')
+      && marks.filter(mark => mark.startsWith('edge')).length === 2 && marks.filter(mark => mark.startsWith('roof-end')).length === 3,
+    `dead ends ${where} are marked (a parked train with a ramp is not): ${marks.join(', ')}`);
+    for (const { label, added, background } of points) {
+      const enough = label === 'edge railing' ? (far ? 8 : 15) : label === 'warning lamp' ? 20 : far ? 10 : 12;
+      const standsOut = background === null || background >= (far ? 20 : 28);
+      check(added >= enough && standsOut,
+        `the ${label} ${where} is visible: ${added.toFixed(0)} ${!far && label.endsWith('nose') || !far && label === 'buffer stop' ? 'more stripe contrast than' : 'apart from'} no marker${background === null ? '' : `, ${background.toFixed(0)} apart from the empty track`}`);
+    }
+  }
+  // the end of a train roof, seen from up on the roof
+  await freshRun(page);
+  const roofStart = await game(page, 'game.debug_spawn(2, 1, 4, 0, 7); game.debug_spawn(0, 1, 11, 0, 39); return game.distance()');
+  await page.waitForFunction(start => { const g = window.__metroTest.game; return g.player_y() > 3 && g.distance() - start > 31; }, roofStart, { polling: 'raf', timeout: 8000 });
+  await page.keyboard.press('p');
+  await waitFor(async () => await page.getByTestId('metro-dash').getAttribute('data-paused') === 'true', 1000);
+  const roofEnd = await page.evaluate(() => {
+    const { scene, draw } = window.__metroTest;
+    const context = document.querySelector('[data-testid="metro-canvas"]').getContext('2d');
+    const render = window.__metroTest.render();
+    let far = 0; // the far end of the train under the runner (render buffer: entity count in slot 22, entities from 32, 8 each)
+    for (let index = 0; index < render[22]; index++) { const base = 32 + index * 8; if (render[base] === 0) far = Math.max(far, render[base + 4]); }
+    const sample = (x, y, z) => {
+      const [px, py] = scene().project(x, y, z);
+      const pixels = context.getImageData(Math.round(px) - 1, Math.round(py) - 1, 3, 3).data;
+      const values = [];
+      for (let i = 0; i < pixels.length; i += 4) values.push(0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2]);
+      return values;
+    };
+    const points = [[0.19, 3.2, far - 0.8], [-1.0, 3.32, far - 0.1]]; // a dark stripe, a lamp
+    scene().markDeadEnds = true; draw();
+    const marked = scene().deadEnds.some(mark => mark.kind === 'roof-end');
+    const on = points.map(([x, y, z]) => sample(x, y, z));
+    scene().markDeadEnds = false; draw();
+    const off = points.map(([x, y, z]) => sample(x, y, z));
+    scene().markDeadEnds = true; draw();
+    return { far, marked, apart: on.map((values, index) => Math.max(...values.map((value, i) => Math.abs(value - off[index][i])))) };
+  });
+  await page.keyboard.press('p');
+  check(roofEnd.marked && roofEnd.apart[0] >= 20 && roofEnd.apart[1] >= 20,
+    `the end of a train roof ${roofEnd.far.toFixed(0)} m ahead has a drop-off stripe and lamps (${roofEnd.apart.map(value => value.toFixed(0)).join(' / ')} apart from no marker)`);
 
   // ---------- coins ----------
   await freshRun(page);

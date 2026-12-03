@@ -71,3 +71,64 @@ describe('Metro Dash obstacles stay solid', () => {
     expect(farDark).toBeGreaterThan(ground + 30);
   });
 });
+
+describe('Metro Dash dead ends are marked', () => {
+  /** A render buffer with these entities: [kind, lane x, near, length]. */
+  function renderWith(entities: [EntityKind, number, number, number][]) {
+    const render = new Float32Array(RenderSlot.length);
+    render[RenderSlot.phase] = 1;
+    render[RenderSlot.entityCount] = entities.length;
+    entities.forEach(([kind, x, near, length], index) => {
+      const base = RenderSlot.entities + index * RenderSlot.entityStride;
+      render[base + EntityField.kind] = kind;
+      render[base + EntityField.x] = x;
+      render[base + EntityField.near] = near;
+      render[base + EntityField.far] = near + length;
+    });
+    return render;
+  }
+
+  it('marks a parked train with no ramp, an oncoming train, roof ends and both track edges — not a ramp-able train', () => {
+    for (const distance of [24, 150]) {
+      const calls: DrawCall[] = [];
+      const view = scene.createScene(fakeContext(calls), 1040, 650, art.createSprites());
+      const render = renderWith([
+        [EntityKind.Train, 0, distance, 13], // parked, no ramp: a dead end
+        [EntityKind.Ramp, -2.5, distance, 7], [EntityKind.Train, -2.5, distance + 7, 13], // a ramp up onto it: not a dead end
+        [EntityKind.MovingTrain, 2.5, distance + 5, 13],
+      ]);
+      scene.drawScene(view, render, 1, 0);
+      const marks = view.deadEnds;
+      const of = (kind: string) => marks.filter(mark => mark.kind === kind);
+      expect(of('buffer-stop').map(mark => mark.x), `buffer stops at ${distance} m`).toEqual([0]);
+      expect(of('oncoming').map(mark => mark.x), `oncoming at ${distance} m`).toEqual([2.5]);
+      expect(of('edge').map(mark => Math.sign(mark.x)).sort(), 'edges').toEqual([-1, 1]);
+      // the roof ends of all three trains (all still within the 175 m view)
+      expect(of('roof-end').length, `roof ends at ${distance} m`).toBe(3);
+      // the hazard stripes are actually painted (both stripe colours), fully opaque
+      const stripes = calls.filter(call => view.props.hazardLight.includes(call.fill as string) || view.props.hazardDark.includes(call.fill as string));
+      expect(stripes.length).toBeGreaterThan(0);
+      for (const call of stripes) expect(call.alpha).toBe(1);
+    }
+  });
+
+  it('draws no markers when they are turned off (so tests can measure what they add)', () => {
+    const calls: DrawCall[] = [];
+    const view = scene.createScene(fakeContext(calls), 1040, 650, art.createSprites());
+    view.markDeadEnds = false;
+    scene.drawScene(view, renderWith([[EntityKind.Train, 0, 30, 13], [EntityKind.MovingTrain, 2.5, 40, 13]]), 1, 0);
+    expect(view.deadEnds).toEqual([]);
+    expect(calls.some(call => view.props.hazardLight.includes(call.fill as string))).toBe(false);
+  });
+
+  it('the hazard stripes stay clearly apart from each other and from the night ground, even far off between lamps', () => {
+    const parse = (color: string) => color.match(/\d+/g)!.map(Number);
+    const luminance = ([red, green, blue]: number[]) => 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    const view = scene.createScene(fakeContext(null), 1040, 650, art.createSprites());
+    const darkest = (ramp: string[]) => luminance(parse(ramp[art.FOG_LEVELS - 1]));
+    const ground = luminance(parse(art.PALETTE.ground.replace('#', '').match(/../g)!.map(hex => String(parseInt(hex, 16))).join(',')));
+    expect(darkest(view.props.hazardLight)).toBeGreaterThan(ground + 40);
+    expect(darkest(view.props.hazardDark)).toBeGreaterThan(ground + 8);
+    expect(darkest(view.props.hazardLight) - darkest(view.props.hazardDark)).toBeGreaterThan(20);
+  });
+});

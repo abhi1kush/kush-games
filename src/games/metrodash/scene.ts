@@ -54,7 +54,22 @@ const LIT_WINDOWS = [
 const PROP_COLORS = {
   pole: [150, 160, 182], white: [226, 222, 216], coral: [241, 154, 138], yellow: [244, 207, 111], navy: [120, 138, 180], teal: [95, 181, 160],
   rampTop: [236, 198, 150], rampSide: [196, 150, 108], rampStripe: [230, 222, 206],
+  // dead-end markers: muted amber and dusky lavender hazard stripes (never harsh yellow and black)
+  hazardLight: [236, 200, 142], hazardDark: [134, 124, 186],
 } satisfies Record<string, RGB>;
+
+/** The railing along each platform that shows where the track ends sideways. */
+const EDGE_X = PLATFORM_INNER + 0.5;
+const EDGE_RAIL_TOP = PLATFORM_HEIGHT + 1.0;
+const EDGE_RAIL_COLOR = '#8a88b4', EDGE_POST_COLOR = '#75769f';
+
+/** What marks a dead end (recorded each frame, for tests): the striped buffer stop and warning lamps on a parked train
+ *  with no ramp, the striped front of an oncoming train, the drop-off stripe at the end of a train roof, and the
+ *  railings along both platforms. */
+export type DeadEndKind = 'buffer-stop' | 'oncoming' | 'roof-end' | 'edge';
+export interface DeadEndMark { kind: DeadEndKind; x: number; z: number }
+/** How a train's front is marked: plain (a ramp leads up to it), a buffer stop (parked, no ramp), or oncoming. */
+const FRONT_PLAIN = 0, FRONT_BUFFER_STOP = 1, FRONT_ONCOMING = 2;
 
 export interface Popup { text: string; x: number; y: number; age: number; life: number; size: number; color: string }
 
@@ -92,6 +107,10 @@ export interface Scene {
   runnerBottom: number;
   /** where a world point lands on the canvas with last frame's camera (pixels), for tests */
   project: (x: number, y: number, z: number) => [number, number];
+  /** dead-end markers drawn last frame (for tests) */
+  deadEnds: DeadEndMark[];
+  /** draw the dead-end markers (tests turn this off to measure what they add) */
+  markDeadEnds: boolean;
 }
 
 /** The view for a canvas size: focal length (pixels per metre at 1 m), camera height and horizon line. The three lanes
@@ -121,6 +140,7 @@ export function createScene(context: CanvasRenderingContext2D, width: number, he
     particles: new Float32Array(PARTICLE_CAPACITY * PARTICLE_STRIDE), particleCount: 0,
     popups: [], lastTime: 0,
     runnerLeft: 0, runnerRight: 0, runnerTop: 0, runnerBottom: 0,
+    deadEnds: [], markDeadEnds: true,
   };
 }
 
@@ -211,6 +231,7 @@ export function drawScene(scene: Scene, render: Float32Array, time: number, seco
   scene.shake = Math.max(0, scene.shake - seconds * 2.2);
   const shakeX = scene.shake > 0 ? Math.sin(time * 71) * scene.shake * 9 : 0;
   const shakeY = scene.shake > 0 ? Math.cos(time * 57) * scene.shake * 6 : 0;
+  scene.deadEnds.length = 0;
   lampOffset = ((render[RenderSlot.trackOffset] % LAMP_SPACING) + LAMP_SPACING) % LAMP_SPACING;
   scene.firstLampZ = -lampOffset;
   centreX = width / 2 + shakeX;
@@ -226,6 +247,7 @@ export function drawScene(scene: Scene, render: Float32Array, time: number, seco
   // night haze where the tracks meet the sky (buildings fade by distance on their own)
   context.drawImage(scene.haze, 0, Math.round(horizon - 2));
   drawBuildings(scene, render);
+  if (scene.markDeadEnds) drawEdges(scene, render);
   drawLamps(scene);
   drawObjects(scene, render, time);
   drawEffects(scene, render, time, seconds);
@@ -271,10 +293,15 @@ function drawTrack(scene: Scene, render: Float32Array) {
   // rails
   context.fillStyle = PALETTE.rail;
   context.beginPath();
+  // the rails' sides, then their tops, as two fills: overlapping shapes in one path cost much more to fill
   for (let lane = -1; lane <= 1; lane++) {
-    for (const side of [-1, 1]) {
+    for (let side = -1; side <= 1; side += 2) sideQuad(context, lane * LANE_WIDTH + side * RAIL_GAUGE - 0.04, 0, 0.14, -CAMERA_BACK, far);
+  }
+  context.fill();
+  context.beginPath();
+  for (let lane = -1; lane <= 1; lane++) {
+    for (let side = -1; side <= 1; side += 2) {
       const x = lane * LANE_WIDTH + side * RAIL_GAUGE;
-      sideQuad(context, x - 0.04, 0, 0.14, -CAMERA_BACK, far);
       flatQuad(context, x - 0.05, x + 0.05, 0.14, -CAMERA_BACK, far);
     }
   }
@@ -311,6 +338,115 @@ function drawLightPools(scene: Scene) {
   }
   context.globalAlpha = 1;
   endGlow(context);
+}
+
+/** Dead end sideways: a railing (posts and a top rail) on a pale kerb along both platforms (the outer lanes end here).
+ *  Kept cheap for slow phones: thin shapes, posts only nearby and drawn as plain rectangles, and every long shape filled
+ *  on its own as one convex quad (several shapes in one path cost far more to fill). */
+function drawEdges(scene: Scene, render: Float32Array) {
+  const { context } = scene;
+  const offset = ((render[RenderSlot.trackOffset] % 4) + 4) % 4;
+  for (let side = -1; side <= 1; side += 2) {
+    const x = side * EDGE_X;
+    // start where the railing comes onto the screen
+    const onScreen = Math.max(NEAREST_Z, (Math.abs(x - cameraX) * focal) / (scene.width / 2 + 40) - CAMERA_BACK);
+    context.fillStyle = EDGE_POST_COLOR;
+    // posts every 4 m (scrolling with the run), close enough to read as a railing
+    for (let z = -offset; z < 60; z += 4) {
+      if (z <= onScreen) continue;
+      const left = screenX(x - 0.05, z), top = screenY(EDGE_RAIL_TOP, z);
+      context.fillRect(left, top, screenX(x + 0.05, z) - left, screenY(PLATFORM_HEIGHT, z) - top);
+    }
+    context.fillStyle = EDGE_RAIL_COLOR;
+    context.beginPath();
+    sideQuad(context, x, EDGE_RAIL_TOP - 0.1, EDGE_RAIL_TOP, onScreen, 140);
+    context.fill();
+    context.beginPath();
+    flatQuad(context, x - 0.12, x + 0.12, PLATFORM_HEIGHT + 0.002, onScreen, 140);
+    context.fill();
+    scene.deadEnds.push({ kind: 'edge', x, z: 0 });
+  }
+}
+
+/** Scratch space for cutting hazard stripes to their board (no allocation per frame). */
+const stripeCorners = new Float64Array(8), clipMiddle = new Float64Array(16), clipOut = new Float64Array(16);
+/** One Sutherland–Hodgman pass: keep the part of a polygon on one side (sign) of the vertical line x = edge. */
+function clipSide(input: Float64Array, count: number, output: Float64Array, edge: number, sign: number) {
+  let size = 0;
+  for (let index = 0; index < count; index++) {
+    const ax = input[index * 2], ay = input[index * 2 + 1];
+    const next = (index + 1) % count;
+    const bx = input[next * 2], by = input[next * 2 + 1];
+    const aIn = (ax - edge) * sign >= 0, bIn = (bx - edge) * sign >= 0;
+    if (aIn) { output[size * 2] = ax; output[size * 2 + 1] = ay; size++; }
+    if (aIn !== bIn) { const t = (edge - ax) / (bx - ax); output[size * 2] = edge; output[size * 2 + 1] = ay + (by - ay) * t; size++; }
+  }
+  return size;
+}
+/** Cut a polygon to x0 ≤ x ≤ x1; the result is in clipOut (returns its corner count). */
+function clipToSpan(points: Float64Array, count: number, x0: number, x1: number) {
+  return clipSide(clipMiddle, clipSide(points, count, clipMiddle, x0, 1), clipOut, x1, -1);
+}
+
+/** A striped hazard board facing the camera: muted amber and dusky lavender diagonal stripes with a soft rim. */
+function hazardBoard(scene: Scene, left: number, right: number, bottom: number, top: number, z: number, level: number, fog: number) {
+  const { context, props } = scene;
+  const x0 = screenX(left, z), x1 = screenX(right, z), y0 = screenY(top, z), y1 = screenY(bottom, z);
+  const width = x1 - x0, height = y1 - y0;
+  context.fillStyle = shade(props.hazardDark, level, fog);
+  context.fillRect(x0, y0, width, height);
+  context.fillStyle = shade(props.hazardLight, level, fog);
+  if (width >= 12) {
+    // diagonal stripes (45°), each cut to the board by hand (a canvas clip costs more on slow phones)
+    const stripe = width / 9;
+    context.beginPath();
+    for (let start = x0 - height; start < x1; start += stripe * 2) {
+      const corners = stripeCorners;
+      corners[0] = start; corners[1] = y1; corners[2] = start + stripe; corners[3] = y1;
+      corners[4] = start + stripe + height; corners[5] = y0; corners[6] = start + height; corners[7] = y0;
+      const count = clipToSpan(corners, 4, x0, x1);
+      if (count < 3) continue;
+      context.moveTo(clipOut[0], clipOut[1]);
+      for (let index = 1; index < count; index++) context.lineTo(clipOut[index * 2], clipOut[index * 2 + 1]);
+      context.closePath();
+    }
+    context.fill();
+  } else {
+    // too small for stripes: a light band over the dark one still reads as the marker
+    context.fillRect(x0, y0, width, height * 0.5);
+  }
+  context.beginPath();
+  context.rect(x0, y0, width, height);
+  rim(context, z);
+}
+
+/** Two soft red warning lamps on short posts at a dead end's top corners (they stay a few pixels big far away). */
+function warningLamps(scene: Scene, x: number, z: number, y: number, spread: number, time: number) {
+  const { context, sprites, props } = scene;
+  const scale = scaleAt(z);
+  const radius = Math.max(1.6, 0.16 * scale);
+  context.fillStyle = shade(props.pole, lightLevel(x, z, FACE_FRONT), fogLevel(Math.max(z, 0)));
+  context.beginPath();
+  for (const side of [-1, 1]) frontRect(context, x + side * spread - 0.05, x + side * spread + 0.05, y - 0.25, y, z);
+  context.fill();
+  const pulse = 0.85 + 0.15 * Math.sin(time * 2.4);
+  for (const side of [-1, 1]) {
+    const lampX = screenX(x + side * spread, z), lampY = screenY(y, z);
+    if (z < 120) glowAt(context, sprites.redGlow, lampX, lampY, Math.max(8, radius * 7 * pulse));
+    context.fillStyle = '#eeb0a0';
+    context.beginPath(); context.arc(lampX, lampY, radius, 0, Math.PI * 2); context.fill();
+  }
+}
+
+/** Whether a ramp leads up to the front of the train at (x, near) (then its front is not a dead end). */
+function hasRampInFront(render: Float32Array, x: number, near: number) {
+  const count = render[RenderSlot.entityCount];
+  for (let index = 0; index < count; index++) {
+    const base = RenderSlot.entities + index * RenderSlot.entityStride;
+    if (render[base + EntityField.kind] === EntityKind.Ramp && Math.abs(render[base + EntityField.x] - x) < 0.1
+      && Math.abs(render[base + EntityField.far] - near) < 0.3) return true;
+  }
+  return false;
 }
 
 /** The street lamps: poles on the platforms, an arm out over the outer lanes, a warm bulb and its glow. */
@@ -522,7 +658,13 @@ export function drawEntity(scene: Scene, render: Float32Array, base: number, tim
   // obstacles, coins and power-ups are always drawn solid (no fade-in far away): far off they are just small
   context.globalAlpha = 1;
   switch (kind) {
-    case EntityKind.Train: case EntityKind.MovingTrain: drawTrain(scene, x, near, far, kind === EntityKind.MovingTrain ? 4 : variant % 4, kind === EntityKind.MovingTrain, time); break;
+    case EntityKind.Train: case EntityKind.MovingTrain: {
+      const moving = kind === EntityKind.MovingTrain;
+      // a dead end: an oncoming train, or a parked one with no ramp up to its roof
+      const front = !scene.markDeadEnds ? FRONT_PLAIN : moving ? FRONT_ONCOMING : hasRampInFront(render, x, near) ? FRONT_PLAIN : FRONT_BUFFER_STOP;
+      drawTrain(scene, x, near, far, moving ? 4 : variant % 4, moving, front, time);
+      break;
+    }
     case EntityKind.Ramp: drawRamp(scene, x, near, far); break;
     case EntityKind.LowBarrier: drawLowBarrier(scene, x, near); break;
     case EntityKind.HighBarrier: drawHighBarrier(scene, x, near, time); break;
@@ -553,7 +695,7 @@ export function drawEntity(scene: Scene, render: Float32Array, base: number, tim
   context.globalAlpha = 1;
 }
 
-function drawTrain(scene: Scene, x: number, near: number, far: number, colorIndex: number, isMoving: boolean, time: number) {
+function drawTrain(scene: Scene, x: number, near: number, far: number, colorIndex: number, isMoving: boolean, front: number, time: number) {
   const { context, sprites } = scene;
   const ramps = scene.trainRamps[colorIndex];
   const fog = fogLevel(Math.max(near, 0));
@@ -594,6 +736,33 @@ function drawTrain(scene: Scene, x: number, near: number, far: number, colorInde
     for (let z = near + CAR_LENGTH; z < far - 0.5; z += CAR_LENGTH) flatQuad(context, left, right, TRAIN_HEIGHT + 0.01, z - 0.25, z + 0.25);
     flatQuad(context, x - 0.35, x + 0.35, TRAIN_HEIGHT + 0.01, near + 2, Math.min(far - 2, near + 5));
     context.fill();
+    // the end of the roof: a striped drop-off band and two small lamps (running off is safe, it just drops to the track)
+    if (scene.markDeadEnds && far < VIEW && far > start + 0.2) {
+      const bandNear = Math.max(far - 1.6, start);
+      const level = lightLevel(x, far, FACE_TOP), endFog = fogLevel(Math.max(far - 6, 0));
+      const segment = (right - left) / 6;
+      for (let first = 0; first < 2; first++) {
+        context.fillStyle = shade(first === 0 ? scene.props.hazardLight : scene.props.hazardDark, level, endFog);
+        context.beginPath();
+        for (let index = first; index < 6; index += 2) flatQuad(context, left + index * segment, left + (index + 1) * segment, TRAIN_HEIGHT + 0.012, bandNear, far);
+        context.fill();
+      }
+      context.beginPath();
+      context.moveTo(screenX(left, far), screenY(TRAIN_HEIGHT, far));
+      context.lineTo(screenX(right, far), screenY(TRAIN_HEIGHT, far));
+      rim(context, far);
+      // its lamps only while you are up on a roof (from the ground they would look like a parked dead end's lamps)
+      if (far < 90 && scene.cameraLift > 1.5) {
+        const lampRadius = Math.max(1.4, 0.12 * scaleAt(far));
+        for (const lampX of [left + 0.15, right - 0.15]) {
+          const screenLampX = screenX(lampX, far - 0.1), screenLampY = screenY(TRAIN_HEIGHT + 0.12, far - 0.1);
+          if (far < 60) glowAt(context, sprites.redGlow, screenLampX, screenLampY, Math.max(7, lampRadius * 6));
+          context.fillStyle = '#eeb0a0';
+          context.beginPath(); context.arc(screenLampX, screenLampY, lampRadius, 0, Math.PI * 2); context.fill();
+        }
+      }
+      scene.deadEnds.push({ kind: 'roof-end', x, z: far });
+    }
   }
   // the side facing the camera, lit car by car, with warm lit windows
   const sideX = cameraX < left ? left : cameraX > right ? right : null;
@@ -649,6 +818,11 @@ function drawTrain(scene: Scene, x: number, near: number, far: number, colorInde
     context.beginPath();
     frontRect(context, left, right, 1.15, 1.35, near);
     context.fill();
+    // a dead end: a striped buffer-stop board across the front (an oncoming train gets the same striped nose)
+    if (front !== FRONT_PLAIN) {
+      hazardBoard(scene, left + 0.06, right - 0.06, 0.46, 1.12, near - 0.02, level, fog);
+      scene.deadEnds.push({ kind: front === FRONT_BUFFER_STOP ? 'buffer-stop' : 'oncoming', x, z: near });
+    }
     // the cab window: dark glass with a faint warm glow from inside
     context.fillStyle = 'rgba(46,48,88,0.78)';
     context.beginPath();
@@ -676,6 +850,8 @@ function drawTrain(scene: Scene, x: number, near: number, far: number, colorInde
       }
       context.beginPath(); context.arc(lightX, lightY, lightRadius, 0, Math.PI * 2); context.fill();
     }
+    // a parked dead end: two warning lamps on the roof corners (a ramp-able train has none)
+    if (front === FRONT_BUFFER_STOP) warningLamps(scene, x, near, TRAIN_HEIGHT + 0.3, 0.82, time);
     if (isMoving && near < 120) {
       // a warning lamp on top
       const blink = Math.sin(time * 9) > 0;
