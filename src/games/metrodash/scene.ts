@@ -27,8 +27,9 @@ const PLATFORM_HEIGHT = 0.35;
 const BUILDING_INNER = 8.2;
 const BUILDING_LENGTH = 16;
 const BUILDINGS_PER_BLOCK = SCENERY_BLOCK / BUILDING_LENGTH;
-/** Street lamps on both platforms, every 16 m (a divisor of SCENERY_BLOCK, so they scroll seamlessly). */
-export const LAMP_SPACING = 16;
+/** Street lamps on both platforms, every 24 m like the original lamp poles (a divisor of SCENERY_BLOCK, so they scroll
+ *  seamlessly). Closer lamps, and the light pools under them, pass by more often and make the run feel faster. */
+export const LAMP_SPACING = 24;
 /** The bulb hangs on an arm over the outer lane, 5.25 m up. */
 export const LAMP_X = 3.45;
 const LAMP_HEIGHT = 5.25;

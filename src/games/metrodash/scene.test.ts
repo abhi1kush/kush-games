@@ -130,3 +130,9 @@ describe('Metro Dash dead ends are marked', () => {
     expect(darkest(view.props.hazardLight) - darkest(view.props.hazardDark)).toBeGreaterThan(20);
   });
 });
+
+describe('Metro Dash scenery pace', () => {
+  it('street lamps pass every 24 m, like the original lamp poles (closer lamps make the start feel faster)', () => {
+    expect(scene.LAMP_SPACING).toBe(24);
+  });
+});

@@ -666,3 +666,19 @@ fn hitches_are_dropped_and_slow_frames_capped() {
     world.advance(0.08);
     assert!(((world.player_z - start) as f32 - START_SPEED * 0.05).abs() < 0.2);
 }
+
+/// The speed curve is pinned to the original release: 11 m/s at the start, rising gently (half of the way to 27 m/s
+/// after 2.4 km). The values a 60 fps run reached in the browser: 114.4 m after 10 s, 362.9 m after 30 s, 784.2 m after 60 s.
+#[test]
+fn speed_curve_matches_the_original_release() {
+    assert_eq!(START_SPEED, 11.0);
+    assert_eq!(MAX_SPEED, 27.0);
+    assert_eq!(SPEED_HALF_DISTANCE, 2400.0);
+    for (metres, expected) in [(0.0, 11.0), (114.4, 11.73), (362.9, 13.1), (784.2, 14.94), (2400.0, 19.0)] {
+        assert!((speed_at(metres) - expected).abs() < 0.01, "speed at {metres} m: {} (expected {expected})", speed_at(metres));
+    }
+    // a fresh run starts at the beginning of the curve
+    let world = World::new(7);
+    assert_eq!(world.player_z, 0.0);
+    assert_eq!(speed_at(world.player_z), 11.0);
+}

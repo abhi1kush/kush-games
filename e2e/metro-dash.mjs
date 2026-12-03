@@ -17,6 +17,8 @@ const screenshotDirectory = process.argv[3] ?? '/workspace/runner-shots/live';
 mkdirSync(screenshotDirectory, { recursive: true });
 const chromePath = process.env.CHROME_PATH ?? '/usr/bin/google-chrome';
 const gameUrl = `${siteUrl}?metroTest#/play/metro-dash`;
+// src/games/metrodash/scene.ts: street lamps every 24 m (between two lamps = 12 m past one)
+const LAMP_SPACING = 24;
 const SAVE_KEY = 'kush-games:metro-dash:save:v1';
 const BEST_KEY = 'kush-games-metro-dash-best';
 const THEME_KEY = 'kush-games:theme:save:v1';
@@ -278,19 +280,19 @@ try {
   let lighting = null;
   for (let attempt = 0; attempt < 3 && !lighting?.aligned; attempt++) {
     await freshRun(page);
-    await page.evaluate(() => {
+    await page.evaluate(LAMP_SPACING => {
       const { game, scene } = window.__metroTest;
       let lampZ = scene().firstLampZ;
-      while (lampZ < 14) lampZ += 16;
+      while (lampZ < 14) lampZ += LAMP_SPACING;
       game.debug_spawn(3, 1, lampZ, 0, 0);
-      game.debug_spawn(3, 1, lampZ + 8, 0, 0);
-    });
+      game.debug_spawn(3, 1, lampZ + LAMP_SPACING / 2, 0, 0);
+    }, LAMP_SPACING);
     await page.waitForTimeout(100);
     await page.keyboard.press('p');
     await waitFor(async () => await page.getByTestId('metro-dash').getAttribute('data-paused') === 'true', 1000);
     await page.waitForTimeout(100);
     await page.evaluate(() => document.querySelector('[data-testid="metro-overlay"]').style.visibility = 'hidden');
-    lighting = await page.evaluate(() => {
+    lighting = await page.evaluate(LAMP_SPACING => {
       const { render, scene } = window.__metroTest;
       const buffer = render();
       const canvas = document.querySelector('[data-testid="metro-canvas"]');
@@ -312,7 +314,7 @@ try {
       levels.sort((a, b) => a - b);
       const percentile = fraction => levels[Math.floor(levels.length * fraction)];
       let lamp = scene().firstLampZ;
-      while (lamp < 10) lamp += 16;
+      while (lamp < 10) lamp += LAMP_SPACING;
       const barriers = [];
       for (let index = 0; index < buffer[22]; index++) if (buffer[32 + index * 8] === 3) barriers.push(buffer[32 + index * 8 + 3]);
       barriers.sort((a, b) => a - b);
@@ -320,11 +322,11 @@ try {
       return {
         aligned, lamp, barriers,
         average: total / count, p5: percentile(0.05), p95: percentile(0.95), p99: percentile(0.99),
-        poolLeft: luminance(-5.6, 0.35, lamp), gapLeft: luminance(-5.6, 0.35, lamp + 8),
-        poolRight: luminance(5.6, 0.35, lamp), gapRight: luminance(5.6, 0.35, lamp + 8),
+        poolLeft: luminance(-5.6, 0.35, lamp), gapLeft: luminance(-5.6, 0.35, lamp + LAMP_SPACING / 2),
+        poolRight: luminance(5.6, 0.35, lamp), gapRight: luminance(5.6, 0.35, lamp + LAMP_SPACING / 2),
         litBoard: aligned ? luminance(-0.96, 0.72, barriers[0]) : 0, darkBoard: aligned ? luminance(-0.96, 0.72, barriers[1]) : 0,
       };
-    });
+    }, LAMP_SPACING);
     await page.evaluate(() => document.querySelector('[data-testid="metro-overlay"]').style.visibility = '');
     if (!lighting.aligned) await page.keyboard.press('p');
   }
@@ -348,7 +350,7 @@ try {
   await freshRun(page);
   await page.keyboard.press('p');
   await waitFor(async () => await page.getByTestId('metro-dash').getAttribute('data-paused') === 'true', 1000);
-  const solid = await page.evaluate(() => {
+  const solid = await page.evaluate(LAMP_SPACING => {
     const { game, scene, draw } = window.__metroTest;
     const canvas = document.querySelector('[data-testid="metro-canvas"]');
     const context = canvas.getContext('2d');
@@ -362,8 +364,8 @@ try {
     game.debug_clear_track();
     draw();
     let lamp = scene().firstLampZ;
-    while (lamp < 14) lamp += 16;
-    const between = lamp + 8;
+    while (lamp < 14) lamp += LAMP_SPACING;
+    const between = lamp + LAMP_SPACING / 2;
     // [label, kind, z, sample height, length]
     const cases = [
       ['a train at 160 m', 0, 160, 1.0, 26], ['a train at 172 m', 0, 172, 1.0, 26], ['a low barrier at 165 m', 3, 165, 0.75, 0],
@@ -381,7 +383,7 @@ try {
       const track = luminance(0, 0.02, z - 0.6, radius);
       return { label, far: z > 100, obstacle, background, track };
     });
-  });
+  }, LAMP_SPACING);
   await page.keyboard.press('p');
   for (const { label, far, obstacle, background, track } of solid) {
     const contrast = Math.abs(obstacle - background);
@@ -395,7 +397,7 @@ try {
   await freshRun(page);
   await page.keyboard.press('p');
   await waitFor(async () => await page.getByTestId('metro-dash').getAttribute('data-paused') === 'true', 1000);
-  const deadEnds = await page.evaluate(() => { // (an oncoming nose's stripes are partly washed out by its headlights)
+  const deadEnds = await page.evaluate(LAMP_SPACING => { // (an oncoming nose's stripes are partly washed out by its headlights)
     const { game, scene, draw } = window.__metroTest;
     const context = document.querySelector('[data-testid="metro-canvas"]').getContext('2d');
     const sample = (x, y, z, radius) => {
@@ -409,9 +411,9 @@ try {
     const range = values => Math.max(...values) - Math.min(...values);
     const maxApart = (a, b) => Math.max(...a.map((value, index) => Math.abs(value - b[index])));
     let lamp = scene().firstLampZ;
-    while (lamp < 14) lamp += 16;
+    while (lamp < 14) lamp += LAMP_SPACING;
     const results = [];
-    for (const [where, z] of [['between lamps', lamp + 8], ['150 m away', 150]]) {
+    for (const [where, z] of [['between lamps', lamp + LAMP_SPACING / 2], ['150 m away', 150]]) {
       const radius = z > 100 ? 0 : 2;
       const spawnAll = () => {
         game.debug_clear_track();
@@ -423,7 +425,8 @@ try {
       // 'board' (stripes: near, how much more light/dark variation the window has; far, the mean change)]
       const points = [
         ['buffer stop', 0, 0.62, z - 0.02, radius, 'board'], ['warning lamp', 0.82, 3.5, z, 1, 'peak'],
-        ['oncoming nose', 2.5, 0.62, z + 2.98, radius, 'board'],
+        // (a 7×7 window for the nose, so the result does not hinge on where its diagonal stripes cross a 5×5 window)
+        ['oncoming nose', 2.5, 0.62, z + 2.98, radius && 3, 'board'],
       ];
       spawnAll();
       scene().markDeadEnds = true; draw();
@@ -443,7 +446,7 @@ try {
     }
     scene().markDeadEnds = true;
     return results;
-  });
+  }, LAMP_SPACING);
   await page.keyboard.press('p');
   for (const { where, far, marks, points } of deadEnds) {
     check(marks.includes('buffer-stop@0') && !marks.some(mark => mark.startsWith('buffer-stop@-2.5')) && marks.includes('oncoming@2.5')
