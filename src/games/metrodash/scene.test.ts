@@ -88,7 +88,7 @@ describe('Metro Dash dead ends are marked', () => {
     return render;
   }
 
-  it('marks a parked train with no ramp, an oncoming train, roof ends and both track edges — not a ramp-able train', () => {
+  it('marks a parked train with no ramp and an oncoming train — not a ramp-able train', () => {
     for (const distance of [24, 150]) {
       const calls: DrawCall[] = [];
       const view = scene.createScene(fakeContext(calls), 1040, 650, art.createSprites());
@@ -102,9 +102,7 @@ describe('Metro Dash dead ends are marked', () => {
       const of = (kind: string) => marks.filter(mark => mark.kind === kind);
       expect(of('buffer-stop').map(mark => mark.x), `buffer stops at ${distance} m`).toEqual([0]);
       expect(of('oncoming').map(mark => mark.x), `oncoming at ${distance} m`).toEqual([2.5]);
-      expect(of('edge').map(mark => Math.sign(mark.x)).sort(), 'edges').toEqual([-1, 1]);
-      // the roof ends of all three trains (all still within the 175 m view)
-      expect(of('roof-end').length, `roof ends at ${distance} m`).toBe(3);
+      expect(marks.length, `only train fronts are marked at ${distance} m`).toBe(2);
       // the hazard stripes are actually painted (both stripe colours), fully opaque
       const stripes = calls.filter(call => view.props.hazardLight.includes(call.fill as string) || view.props.hazardDark.includes(call.fill as string));
       expect(stripes.length).toBeGreaterThan(0);

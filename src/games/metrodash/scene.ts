@@ -58,15 +58,9 @@ const PROP_COLORS = {
   hazardLight: [236, 200, 142], hazardDark: [134, 124, 186],
 } satisfies Record<string, RGB>;
 
-/** The railing along each platform that shows where the track ends sideways. */
-const EDGE_X = PLATFORM_INNER + 0.5;
-const EDGE_RAIL_TOP = PLATFORM_HEIGHT + 1.0;
-const EDGE_RAIL_COLOR = '#8a88b4', EDGE_POST_COLOR = '#75769f';
-
 /** What marks a dead end (recorded each frame, for tests): the striped buffer stop and warning lamps on a parked train
- *  with no ramp, the striped front of an oncoming train, the drop-off stripe at the end of a train roof, and the
- *  railings along both platforms. */
-export type DeadEndKind = 'buffer-stop' | 'oncoming' | 'roof-end' | 'edge';
+ *  with no ramp, and the striped front of an oncoming train. */
+export type DeadEndKind = 'buffer-stop' | 'oncoming';
 export interface DeadEndMark { kind: DeadEndKind; x: number; z: number }
 /** How a train's front is marked: plain (a ramp leads up to it), a buffer stop (parked, no ramp), or oncoming. */
 const FRONT_PLAIN = 0, FRONT_BUFFER_STOP = 1, FRONT_ONCOMING = 2;
@@ -247,7 +241,6 @@ export function drawScene(scene: Scene, render: Float32Array, time: number, seco
   // night haze where the tracks meet the sky (buildings fade by distance on their own)
   context.drawImage(scene.haze, 0, Math.round(horizon - 2));
   drawBuildings(scene, render);
-  if (scene.markDeadEnds) drawEdges(scene, render);
   drawLamps(scene);
   drawObjects(scene, render, time);
   drawEffects(scene, render, time, seconds);
@@ -293,15 +286,10 @@ function drawTrack(scene: Scene, render: Float32Array) {
   // rails
   context.fillStyle = PALETTE.rail;
   context.beginPath();
-  // the rails' sides, then their tops, as two fills: overlapping shapes in one path cost much more to fill
   for (let lane = -1; lane <= 1; lane++) {
-    for (let side = -1; side <= 1; side += 2) sideQuad(context, lane * LANE_WIDTH + side * RAIL_GAUGE - 0.04, 0, 0.14, -CAMERA_BACK, far);
-  }
-  context.fill();
-  context.beginPath();
-  for (let lane = -1; lane <= 1; lane++) {
-    for (let side = -1; side <= 1; side += 2) {
+    for (const side of [-1, 1]) {
       const x = lane * LANE_WIDTH + side * RAIL_GAUGE;
+      sideQuad(context, x - 0.04, 0, 0.14, -CAMERA_BACK, far);
       flatQuad(context, x - 0.05, x + 0.05, 0.14, -CAMERA_BACK, far);
     }
   }
@@ -338,34 +326,6 @@ function drawLightPools(scene: Scene) {
   }
   context.globalAlpha = 1;
   endGlow(context);
-}
-
-/** Dead end sideways: a railing (posts and a top rail) on a pale kerb along both platforms (the outer lanes end here).
- *  Kept cheap for slow phones: thin shapes, posts only nearby and drawn as plain rectangles, and every long shape filled
- *  on its own as one convex quad (several shapes in one path cost far more to fill). */
-function drawEdges(scene: Scene, render: Float32Array) {
-  const { context } = scene;
-  const offset = ((render[RenderSlot.trackOffset] % 4) + 4) % 4;
-  for (let side = -1; side <= 1; side += 2) {
-    const x = side * EDGE_X;
-    // start where the railing comes onto the screen
-    const onScreen = Math.max(NEAREST_Z, (Math.abs(x - cameraX) * focal) / (scene.width / 2 + 40) - CAMERA_BACK);
-    context.fillStyle = EDGE_POST_COLOR;
-    // posts every 4 m (scrolling with the run), close enough to read as a railing
-    for (let z = -offset; z < 60; z += 4) {
-      if (z <= onScreen) continue;
-      const left = screenX(x - 0.05, z), top = screenY(EDGE_RAIL_TOP, z);
-      context.fillRect(left, top, screenX(x + 0.05, z) - left, screenY(PLATFORM_HEIGHT, z) - top);
-    }
-    context.fillStyle = EDGE_RAIL_COLOR;
-    context.beginPath();
-    sideQuad(context, x, EDGE_RAIL_TOP - 0.1, EDGE_RAIL_TOP, onScreen, 140);
-    context.fill();
-    context.beginPath();
-    flatQuad(context, x - 0.12, x + 0.12, PLATFORM_HEIGHT + 0.002, onScreen, 140);
-    context.fill();
-    scene.deadEnds.push({ kind: 'edge', x, z: 0 });
-  }
 }
 
 /** Scratch space for cutting hazard stripes to their board (no allocation per frame). */
@@ -736,33 +696,6 @@ function drawTrain(scene: Scene, x: number, near: number, far: number, colorInde
     for (let z = near + CAR_LENGTH; z < far - 0.5; z += CAR_LENGTH) flatQuad(context, left, right, TRAIN_HEIGHT + 0.01, z - 0.25, z + 0.25);
     flatQuad(context, x - 0.35, x + 0.35, TRAIN_HEIGHT + 0.01, near + 2, Math.min(far - 2, near + 5));
     context.fill();
-    // the end of the roof: a striped drop-off band and two small lamps (running off is safe, it just drops to the track)
-    if (scene.markDeadEnds && far < VIEW && far > start + 0.2) {
-      const bandNear = Math.max(far - 1.6, start);
-      const level = lightLevel(x, far, FACE_TOP), endFog = fogLevel(Math.max(far - 6, 0));
-      const segment = (right - left) / 6;
-      for (let first = 0; first < 2; first++) {
-        context.fillStyle = shade(first === 0 ? scene.props.hazardLight : scene.props.hazardDark, level, endFog);
-        context.beginPath();
-        for (let index = first; index < 6; index += 2) flatQuad(context, left + index * segment, left + (index + 1) * segment, TRAIN_HEIGHT + 0.012, bandNear, far);
-        context.fill();
-      }
-      context.beginPath();
-      context.moveTo(screenX(left, far), screenY(TRAIN_HEIGHT, far));
-      context.lineTo(screenX(right, far), screenY(TRAIN_HEIGHT, far));
-      rim(context, far);
-      // its lamps only while you are up on a roof (from the ground they would look like a parked dead end's lamps)
-      if (far < 90 && scene.cameraLift > 1.5) {
-        const lampRadius = Math.max(1.4, 0.12 * scaleAt(far));
-        for (const lampX of [left + 0.15, right - 0.15]) {
-          const screenLampX = screenX(lampX, far - 0.1), screenLampY = screenY(TRAIN_HEIGHT + 0.12, far - 0.1);
-          if (far < 60) glowAt(context, sprites.redGlow, screenLampX, screenLampY, Math.max(7, lampRadius * 6));
-          context.fillStyle = '#eeb0a0';
-          context.beginPath(); context.arc(screenLampX, screenLampY, lampRadius, 0, Math.PI * 2); context.fill();
-        }
-      }
-      scene.deadEnds.push({ kind: 'roof-end', x, z: far });
-    }
   }
   // the side facing the camera, lit car by car, with warm lit windows
   const sideX = cameraX < left ? left : cameraX > right ? right : null;
