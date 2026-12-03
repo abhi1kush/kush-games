@@ -30,6 +30,21 @@ beforeAll(async () => {
   art = await import('./art');
 });
 
+/** A render buffer with these entities: [kind, lane x, near, length]. */
+function renderWith(entities: [EntityKind, number, number, number][]) {
+  const render = new Float32Array(RenderSlot.length);
+  render[RenderSlot.phase] = 1;
+  render[RenderSlot.entityCount] = entities.length;
+  entities.forEach(([kind, x, near, length], index) => {
+    const base = RenderSlot.entities + index * RenderSlot.entityStride;
+    render[base + EntityField.kind] = kind;
+    render[base + EntityField.x] = x;
+    render[base + EntityField.near] = near;
+    render[base + EntityField.far] = near + length;
+  });
+  return render;
+}
+
 describe('Metro Dash obstacles stay solid', () => {
   it('every obstacle, coin and power-up is drawn fully opaque from far away to behind the camera', () => {
     const calls: DrawCall[] = [];
@@ -73,21 +88,6 @@ describe('Metro Dash obstacles stay solid', () => {
 });
 
 describe('Metro Dash dead ends are marked', () => {
-  /** A render buffer with these entities: [kind, lane x, near, length]. */
-  function renderWith(entities: [EntityKind, number, number, number][]) {
-    const render = new Float32Array(RenderSlot.length);
-    render[RenderSlot.phase] = 1;
-    render[RenderSlot.entityCount] = entities.length;
-    entities.forEach(([kind, x, near, length], index) => {
-      const base = RenderSlot.entities + index * RenderSlot.entityStride;
-      render[base + EntityField.kind] = kind;
-      render[base + EntityField.x] = x;
-      render[base + EntityField.near] = near;
-      render[base + EntityField.far] = near + length;
-    });
-    return render;
-  }
-
   it('marks a parked train with no ramp and an oncoming train — not a ramp-able train', () => {
     for (const distance of [24, 150]) {
       const calls: DrawCall[] = [];
@@ -134,5 +134,34 @@ describe('Metro Dash dead ends are marked', () => {
 describe('Metro Dash scenery pace', () => {
   it('street lamps pass every 24 m, like the original lamp poles (closer lamps make the start feel faster)', () => {
     expect(scene.LAMP_SPACING).toBe(24);
+  });
+});
+
+describe('Metro Dash barriers', () => {
+  it('every duck-under obstacle (high barrier and overhead sign) is the same yellow and navy striped board', () => {
+    const paints = (kind: EntityKind) => {
+      const calls: DrawCall[] = [];
+      const view = scene.createScene(fakeContext(calls), 1040, 650, art.createSprites());
+      scene.drawScene(view, renderWith([[kind, 0, 20, 0]]), 1, 0);
+      const boardColours = new Set([...view.props.yellow, ...view.props.navy, ...view.props.white]);
+      const fills = calls.filter(call => call.method === 'fill' && typeof call.fill === 'string' && boardColours.has(call.fill))
+        .map(call => view.props.yellow.includes(call.fill as string) ? 'yellow' : view.props.navy.includes(call.fill as string) ? 'navy' : 'white');
+      return fills;
+    };
+    const high = paints(EntityKind.HighBarrier), sign = paints(EntityKind.Sign);
+    expect(high).toEqual(['yellow', 'navy', 'yellow', 'navy', 'yellow', 'white']); // five stripes and the white "duck" chevron
+    expect(sign).toEqual(high);
+  });
+
+  it('barrier stripes stay clearly apart from each other and from the night ground, even far off between lamps', () => {
+    const parse = (color: string) => color.match(/\d+/g)!.map(Number);
+    const luminance = ([red, green, blue]: number[]) => 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    const view = scene.createScene(fakeContext(null), 1040, 650, art.createSprites());
+    const darkest = (ramp: string[]) => luminance(parse(ramp[art.FOG_LEVELS - 1]));
+    const ground = luminance(parse(art.PALETTE.ground.replace('#', '').match(/../g)!.map(hex => String(parseInt(hex, 16))).join(',')));
+    expect(darkest(view.props.yellow) - darkest(view.props.navy)).toBeGreaterThan(60);
+    expect(darkest(view.props.white) - darkest(view.props.coral)).toBeGreaterThan(40);
+    expect(darkest(view.props.yellow)).toBeGreaterThan(ground + 60);
+    expect(darkest(view.props.white)).toBeGreaterThan(ground + 60);
   });
 });

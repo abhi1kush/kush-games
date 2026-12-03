@@ -11,7 +11,7 @@
 import { BUILDING_COLORS, createHaze, createSky, FOG_LEVELS, LIGHT_LEVELS, litRamp, OBSTACLE_HAZE, OBSTACLE_MIN_LIGHT, PALETTE, type RGB, type Sprites, TRAIN_COLORS } from './art';
 import {
   CrashReason, EntityField, EntityKind, HIGH_BARRIER_BOTTOM, LANE_WIDTH, LOW_BARRIER_HEIGHT, MAX_ENTITIES, Motion, Phase, RenderSlot, SCENERY_BLOCK,
-  SIGN_BOTTOM, SIGN_TOP, TRAIN_HALF_WIDTH, TRAIN_HEIGHT, CAR_LENGTH,
+  SIGN_BOTTOM, SIGN_TOP, HIGH_BARRIER_TOP, TRAIN_HALF_WIDTH, TRAIN_HEIGHT, CAR_LENGTH,
 } from './engine';
 
 export const CAMERA_BACK = 6.2;
@@ -43,6 +43,10 @@ const SKY_MARGIN = 60;
 
 /** An obstacle's lit colour ramp: barely any haze and a light floor, so it reads at any distance and between lamps. */
 const solidRamp = (color: RGB, factor = 1) => litRamp(color, factor, OBSTACLE_HAZE, OBSTACLE_MIN_LIGHT);
+/** Barrier boards stand out a little more than the soft scene: slightly brighter, with more light between lamps. */
+const barrierRamp = (color: RGB) => litRamp(color, 1.08, OBSTACLE_HAZE, 0.65);
+/** A thin dark outline under the soft rim, so a barrier board's edges read clearly against the track. */
+const BARRIER_OUTLINE = 'rgba(30,28,48,0.6)';
 
 /** Lit building windows: muted ambers (near, far), never a saturated orange. */
 const LIT_WINDOWS = [
@@ -53,11 +57,16 @@ const LIT_WINDOWS = [
 
 /** Props, lit like the trains. */
 const PROP_COLORS = {
-  pole: [150, 160, 182], white: [226, 222, 216], coral: [241, 154, 138], yellow: [244, 207, 111], navy: [120, 138, 180], teal: [95, 181, 160],
+  pole: [150, 160, 182],
+  // barrier boards (stronger stripes than the rest of the scene, still not neon): warm white and coral to jump over,
+  // yellow and deep navy to duck under
+  white: [242, 238, 230], coral: [204, 88, 86], yellow: [252, 214, 104], navy: [28, 30, 62],
   rampTop: [236, 198, 150], rampSide: [196, 150, 108], rampStripe: [230, 222, 206],
   // dead-end markers: muted amber and dusky lavender hazard stripes (never harsh yellow and black)
   hazardLight: [236, 200, 142], hazardDark: [134, 124, 186],
 } satisfies Record<string, RGB>;
+
+const BARRIER_COLORS = new Set(['white', 'coral', 'yellow', 'navy']);
 
 /** What marks a dead end (recorded each frame, for tests): the striped buffer stop and warning lamps on a parked train
  *  with no ramp, and the striped front of an oncoming train. */
@@ -128,7 +137,8 @@ export function createScene(context: CanvasRenderingContext2D, width: number, he
     trainRamps: TRAIN_COLORS.map(color => ({ body: solidRamp(color), side: solidRamp(color, 0.82), dark: solidRamp(color, 0.64),
       roof: solidRamp([Math.min(255, color[0] * 0.55 + 112), Math.min(255, color[1] * 0.55 + 112), Math.min(255, color[2] * 0.55 + 112)], 1.05) })),
     buildingRamps: BUILDING_COLORS.map(color => ({ wall: litRamp(color, 0.7, 0.85), end: litRamp(color, 0.84, 0.85) })),
-    props: Object.fromEntries(Object.entries(PROP_COLORS).map(([name, color]) => [name, solidRamp(color)])) as Scene['props'],
+    props: Object.fromEntries(Object.entries(PROP_COLORS).map(([name, color]) =>
+      [name, BARRIER_COLORS.has(name) ? barrierRamp(color) : solidRamp(color)])) as Scene['props'],
     firstLampZ: 0,
     cameraX: 0, cameraLift: 0, shake: 0, project: (x: number, y: number, z: number) => [screenX(x, z), screenY(y, z)],
     sortKeys: new Float32Array(MAX_ENTITIES + 2), surfaceUnder: new Float32Array(MAX_ENTITIES), sortOrder: new Int16Array(MAX_ENTITIES + 2),
@@ -203,6 +213,18 @@ function rim(context: CanvasRenderingContext2D, near: number) {
   context.strokeStyle = RIM;
   context.lineWidth = Math.min(2.5, Math.max(1, scaleAt(Math.max(near, 0)) * 0.03));
   context.stroke();
+}
+
+/** A barrier board's edge: a thin dark outline with the soft rim on it (the current path). */
+function barrierEdge(context: CanvasRenderingContext2D, near: number) {
+  // (no outline on a small, far board: it would cover the stripes)
+  const width = Math.min(4, scaleAt(Math.max(near, 0)) * 0.05);
+  if (width >= 1.5) {
+    context.strokeStyle = BARRIER_OUTLINE;
+    context.lineWidth = width;
+    context.stroke();
+  }
+  rim(context, near);
 }
 
 const hash = (value: number) => {
@@ -629,7 +651,7 @@ export function drawEntity(scene: Scene, render: Float32Array, base: number, tim
     case EntityKind.Ramp: drawRamp(scene, x, near, far); break;
     case EntityKind.LowBarrier: drawLowBarrier(scene, x, near); break;
     case EntityKind.HighBarrier: drawHighBarrier(scene, x, near, time); break;
-    case EntityKind.Sign: drawSign(scene, x, near); break;
+    case EntityKind.Sign: drawSign(scene, x, near, time); break;
     case EntityKind.Coin: {
       if (near < -CAMERA_BACK + 1.2) break;
       const scale = scaleAt(near);
@@ -857,7 +879,7 @@ function drawLowBarrier(scene: Scene, x: number, near: number) {
   frontRect(context, x - 1.0, x - 0.86, 0, LOW_BARRIER_HEIGHT - 0.05, near);
   frontRect(context, x + 0.86, x + 1.0, 0, LOW_BARRIER_HEIGHT - 0.05, near);
   context.fill();
-  // a striped board: soft white and coral
+  // a striped board: warm white and coral
   const segment = (TRAIN_HALF_WIDTH * 2) / 6;
   for (let index = 0; index < 6; index++) {
     context.fillStyle = shade(index % 2 === 0 ? props.white : props.coral, level, fog);
@@ -871,34 +893,44 @@ function drawLowBarrier(scene: Scene, x: number, near: number) {
   context.fill();
   context.beginPath();
   frontRect(context, x - TRAIN_HALF_WIDTH, x + TRAIN_HALF_WIDTH, 0.5, LOW_BARRIER_HEIGHT, near);
-  rim(context, near);
+  barrierEdge(context, near);
 }
 
 function drawHighBarrier(scene: Scene, x: number, near: number, time: number) {
+  drawDuckBarrier(scene, x, near, time, HIGH_BARRIER_BOTTOM, HIGH_BARRIER_TOP);
+}
+
+/** An overhead sign is drawn like the high barrier (every duck-under obstacle looks the same), at its own heights. */
+function drawSign(scene: Scene, x: number, near: number, time: number) {
+  drawDuckBarrier(scene, x, near, time, SIGN_BOTTOM, SIGN_TOP);
+}
+
+/** A duck-under barrier: a yellow and navy striped board over the gap (from `bottom`), on posts up to `top`. */
+function drawDuckBarrier(scene: Scene, x: number, near: number, time: number, bottom: number, top: number) {
   const { context, props, sprites } = scene;
   if (near < NEAREST_Z) return;
   const level = lightLevel(x, near, FACE_FRONT), fog = fogLevel(Math.max(near, 0));
   context.fillStyle = shade(props.pole, level, fog);
   context.beginPath();
-  frontRect(context, x - 1.1, x - 0.94, 0, 3.0, near);
-  frontRect(context, x + 0.94, x + 1.1, 0, 3.0, near);
-  frontRect(context, x - 1.1, x + 1.1, 2.86, 3.0, near);
+  frontRect(context, x - 1.1, x - 0.94, 0, top, near);
+  frontRect(context, x + 0.94, x + 1.1, 0, top, near);
+  frontRect(context, x - 1.1, x + 1.1, top - 0.14, top, near);
   context.fill();
   const segment = (TRAIN_HALF_WIDTH * 2) / 5;
   for (let index = 0; index < 5; index++) {
     context.fillStyle = shade(index % 2 === 0 ? props.yellow : props.navy, level, fog);
     context.beginPath();
-    frontRect(context, x - TRAIN_HALF_WIDTH + index * segment, x - TRAIN_HALF_WIDTH + (index + 1) * segment, HIGH_BARRIER_BOTTOM + 0.12, HIGH_BARRIER_BOTTOM + 0.85, near);
+    frontRect(context, x - TRAIN_HALF_WIDTH + index * segment, x - TRAIN_HALF_WIDTH + (index + 1) * segment, bottom + 0.12, bottom + 0.85, near);
     context.fill();
   }
   context.beginPath();
-  frontRect(context, x - TRAIN_HALF_WIDTH, x + TRAIN_HALF_WIDTH, HIGH_BARRIER_BOTTOM + 0.12, HIGH_BARRIER_BOTTOM + 0.85, near);
-  rim(context, near);
+  frontRect(context, x - TRAIN_HALF_WIDTH, x + TRAIN_HALF_WIDTH, bottom + 0.12, bottom + 0.85, near);
+  barrierEdge(context, near);
   // "duck" chevrons under the board
   context.fillStyle = shade(props.white, level, fog);
   context.beginPath();
   const scale = scaleAt(near);
-  const chevronX = screenX(x, near), chevronY = screenY(HIGH_BARRIER_BOTTOM + 0.5, near);
+  const chevronX = screenX(x, near), chevronY = screenY(bottom + 0.5, near);
   context.moveTo(chevronX - 0.22 * scale, chevronY - 0.14 * scale);
   context.lineTo(chevronX, chevronY + 0.1 * scale);
   context.lineTo(chevronX + 0.22 * scale, chevronY - 0.14 * scale);
@@ -909,43 +941,9 @@ function drawHighBarrier(scene: Scene, x: number, near: number, time: number) {
   context.fill();
   // a blinking warning lamp on top
   const blink = Math.sin(time * 6 + x) > 0;
-  if (blink && near < 120) glowAt(context, sprites.halo, screenX(x, near), screenY(3.12, near), 1.1 * scale);
+  if (blink && near < 120) glowAt(context, sprites.halo, screenX(x, near), screenY(top + 0.12, near), 1.1 * scale);
   context.fillStyle = blink ? '#e6c48c' : '#a09584';
-  context.beginPath(); context.arc(screenX(x, near), screenY(3.12, near), 0.13 * scale, 0, Math.PI * 2); context.fill();
-}
-
-function drawSign(scene: Scene, x: number, near: number) {
-  const { context, props } = scene;
-  if (near < NEAREST_Z) return;
-  const level = lightLevel(x, near, FACE_FRONT), fog = fogLevel(Math.max(near, 0));
-  context.fillStyle = shade(props.pole, level, fog);
-  context.beginPath();
-  frontRect(context, x - 1.15, x - 1.0, 0, 3.4, near);
-  frontRect(context, x + 1.0, x + 1.15, 0, 3.4, near);
-  frontRect(context, x - 1.15, x + 1.15, 3.25, 3.4, near);
-  frontRect(context, x - 0.55, x - 0.5, SIGN_TOP, 3.25, near);
-  frontRect(context, x + 0.5, x + 0.55, SIGN_TOP, 3.25, near);
-  context.fill();
-  context.fillStyle = shade(props.teal, level, fog);
-  context.beginPath();
-  frontRect(context, x - 0.95, x + 0.95, SIGN_BOTTOM + 0.1, SIGN_TOP, near);
-  context.fill();
-  rim(context, near);
-  context.strokeStyle = shade(props.white, level, fog);
-  const scale = scaleAt(near);
-  context.lineWidth = Math.max(1, 0.06 * scale);
-  context.beginPath();
-  frontRect(context, x - 0.85, x + 0.85, SIGN_BOTTOM + 0.2, SIGN_TOP - 0.1, near);
-  context.stroke();
-  // a train symbol on the board
-  context.fillStyle = shade(props.white, level, fog);
-  context.beginPath();
-  frontRect(context, x - 0.35, x + 0.35, SIGN_BOTTOM + 0.6, SIGN_BOTTOM + 1.15, near);
-  context.fill();
-  context.fillStyle = shade(props.teal, level, fog);
-  context.beginPath();
-  frontRect(context, x - 0.25, x + 0.25, SIGN_BOTTOM + 0.85, SIGN_BOTTOM + 1.05, near);
-  context.fill();
+  context.beginPath(); context.arc(screenX(x, near), screenY(top + 0.12, near), 0.13 * scale, 0, Math.PI * 2); context.fill();
 }
 
 // ---------- characters ----------

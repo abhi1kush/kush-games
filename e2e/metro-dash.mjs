@@ -366,12 +366,12 @@ try {
     let lamp = scene().firstLampZ;
     while (lamp < 14) lamp += LAMP_SPACING;
     const between = lamp + LAMP_SPACING / 2;
-    // [label, kind, z, sample height, length]
+    // [label, kind, z, sample height, length] (duck-under boards: half a metre above their bottom, where the chevron is)
     const cases = [
       ['a train at 160 m', 0, 160, 1.0, 26], ['a train at 172 m', 0, 172, 1.0, 26], ['a low barrier at 165 m', 3, 165, 0.75, 0],
-      ['a high barrier at 160 m', 4, 160, 1.65, 0], ['a sign at 160 m', 5, 160, 1.95, 0],
+      ['a high barrier at 160 m', 4, 160, 1.65, 0], ['a sign at 160 m', 5, 160, 1.7, 0],
       ['a train between lamps', 0, between, 1.0, 26], ['a low barrier between lamps', 3, between, 0.75, 0],
-      ['a high barrier between lamps', 4, between, 1.65, 0], ['a sign between lamps', 5, between, 1.95, 0], ['a ramp between lamps', 2, between, 1.6, 7],
+      ['a high barrier between lamps', 4, between, 1.65, 0], ['a sign between lamps', 5, between, 1.7, 0], ['a ramp between lamps', 2, between, 1.6, 7],
     ];
     return cases.map(([label, kind, z, y, length]) => {
       const sampleZ = kind === 2 ? z + 3.5 : z + 0.01;
@@ -387,7 +387,10 @@ try {
   await page.keyboard.press('p');
   for (const { label, far, obstacle, background, track } of solid) {
     const contrast = Math.abs(obstacle - background);
-    check(contrast >= (far ? 20 : 28) && obstacle >= track,
+    // (far off, a duck-under board is ~3 px tall with stripes under 2 px wide: the one pixel sampled is a blend of a yellow
+    // and a dark navy stripe, so it is held to a slightly lower bar)
+    const duckBoard = label.startsWith('a high barrier') || label.startsWith('a sign');
+    check(contrast >= (far ? (duckBoard ? 16 : 20) : 28) && obstacle >= track,
       `${label} is solid and stands out: ${obstacle.toFixed(0)} vs ${background.toFixed(0)} behind it (${contrast.toFixed(0)} apart), track ${track.toFixed(0)}`);
   }
 
