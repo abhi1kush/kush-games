@@ -463,6 +463,43 @@ try {
     }
   }
 
+  // ---------- parked trains look different from trains coming at you ----------
+  await freshRun(page);
+  await page.keyboard.press('p');
+  await waitFor(async () => await page.getByTestId('metro-dash').getAttribute('data-paused') === 'true', 1000);
+  const trains = await page.evaluate(LAMP_SPACING => {
+    const { game, scene, draw } = window.__metroTest;
+    const context = document.querySelector('[data-testid="metro-canvas"]').getContext('2d');
+    const luminance = (x, y, z, radius = 2) => {
+      const [px, py] = scene().project(x, y, z);
+      const pixels = context.getImageData(Math.round(px) - radius, Math.round(py) - radius, radius * 2 + 1, radius * 2 + 1).data;
+      let sum = 0;
+      for (let i = 0; i < pixels.length; i += 4) sum += 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
+      return sum / (pixels.length / 4);
+    };
+    let lamp = scene().firstLampZ;
+    while (lamp < 10) lamp += LAMP_SPACING;
+    const z = lamp + LAMP_SPACING / 2;
+    const measure = (kind, lane, x) => {
+      game.debug_clear_track();
+      game.debug_spawn(kind, lane, z, 0, 13);
+      draw();
+      return {
+        cab: luminance(x, 2.3, z),
+        sign: luminance(x, 3.04, z),
+        light: luminance(x + 0.7, 0.8, z),
+        track: luminance(x, 0.02, z - 8, 4),
+      };
+    };
+    return { parked: measure(0, 0, -2.5), moving: measure(1, 2, 2.5) };
+  }, LAMP_SPACING);
+  await page.keyboard.press('p');
+  check(trains.moving.light - trains.parked.light >= 50 && trains.moving.sign - trains.parked.sign >= 50
+    && trains.moving.cab - trains.parked.cab >= 20,
+    `a train coming at you is lit (headlights, destination sign, brighter cab) and a parked one is not: lights ${trains.moving.light.toFixed(0)} vs ${trains.parked.light.toFixed(0)}, sign ${trains.moving.sign.toFixed(0)} vs ${trains.parked.sign.toFixed(0)}, cab ${trains.moving.cab.toFixed(0)} vs ${trains.parked.cab.toFixed(0)}`);
+  check(trains.moving.track - trains.parked.track >= 20,
+    `a train coming at you lights the track ahead: ${trains.moving.track.toFixed(0)} vs ${trains.parked.track.toFixed(0)} in front of a parked train`);
+
   // ---------- coins ----------
   await freshRun(page);
   await game(page, 'for (let index = 0; index < 6; index++) game.debug_spawn(6, 1, 6 + index * 2.2, 0.7, 0)');

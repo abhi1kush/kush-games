@@ -165,3 +165,42 @@ describe('Metro Dash barriers', () => {
     expect(darkest(view.props.white)).toBeGreaterThan(ground + 60);
   });
 });
+
+describe('Metro Dash parked and moving trains look different', () => {
+  const paints = (kind: EntityKind) => {
+    const calls: DrawCall[] = [];
+    const view = scene.createScene(fakeContext(calls), 1040, 650, art.createSprites());
+    scene.drawScene(view, renderWith([[kind, 2.5, 20, 13]]), 1, 0);
+    return { calls, view };
+  };
+  const fillsOf = (calls: DrawCall[], colour: string) =>
+    calls.filter(call => call.method === 'fill' && call.fill === colour);
+
+  it('a moving train has warm windows, headlights and a lit destination sign; a parked one does not', () => {
+    const moving = paints(EntityKind.MovingTrain).calls;
+    const parked = paints(EntityKind.Train).calls;
+    const look = scene.TRAIN_LOOK;
+    expect(fillsOf(moving, look.movingWindow).length + fillsOf(moving, look.destination).length).toBeGreaterThan(0);
+    expect(fillsOf(moving, look.destination).length).toBeGreaterThan(0);
+    expect(fillsOf(moving, look.headlight).length).toBeGreaterThan(0);
+    expect(fillsOf(parked, look.destination).length).toBe(0);
+    expect(fillsOf(parked, look.headlight).length).toBe(0);
+    expect(fillsOf(parked, look.parkedWindow).length + fillsOf(parked, look.cabParked).length).toBeGreaterThan(0);
+    expect(fillsOf(parked, look.tailLight).length).toBeGreaterThan(0);
+    expect(fillsOf(parked, look.movingWindow).length).toBe(0);
+  });
+
+  it('parked liveries are muted toward dusk; the moving train keeps the bright in-service colour', () => {
+    const parse = (color: string) => color.match(/\d+/g)!.map(Number);
+    const luminance = ([red, green, blue]: number[]) => 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    const view = scene.createScene(fakeContext(null), 1040, 650, art.createSprites());
+    const lit = (ramp: string[]) => luminance(parse(ramp[(art.LIGHT_LEVELS - 1) * art.FOG_LEVELS]));
+    // index 4 is the moving-train livery (un-muted); 0–3 are parked and mixed toward dusk
+    const live = art.litRamp(art.TRAIN_COLORS[4], 1, art.OBSTACLE_HAZE, art.OBSTACLE_MIN_LIGHT);
+    expect(lit(view.trainRamps[4].body)).toBeCloseTo(lit(live), 0);
+    for (const index of [0, 1, 2, 3]) {
+      const raw = art.litRamp(art.TRAIN_COLORS[index], 1, art.OBSTACLE_HAZE, art.OBSTACLE_MIN_LIGHT);
+      expect(lit(view.trainRamps[index].body), `parked livery ${index}`).toBeLessThan(lit(raw) - 8);
+    }
+  });
+});

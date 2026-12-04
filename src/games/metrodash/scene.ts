@@ -68,6 +68,27 @@ const PROP_COLORS = {
 
 const BARRIER_COLORS = new Set(['white', 'coral', 'yellow', 'navy']);
 
+/** Parked-train liveries: the same four colours, mixed toward a dusky slate so a stopped train reads as powered-down. */
+const muteLivery = (color: RGB): RGB =>
+  [0, 1, 2].map(index => Math.round(color[index] * 0.52 + [62, 64, 92][index] * 0.48)) as unknown as RGB;
+
+/** Front and window colours that set a moving train apart from a parked one (exported for tests). */
+export const TRAIN_LOOK = {
+  movingWindow: 'rgba(228,192,144,0.62)',
+  movingWindowFar: 'rgba(228,192,144,0.42)',
+  parkedWindow: 'rgba(30,32,58,0.9)',
+  cabMoving: 'rgba(46,48,88,0.78)',
+  cabMovingGlow: 'rgba(255,200,140,0.28)',
+  cabParked: 'rgba(26,28,52,0.92)',
+  destination: 'rgba(236,208,150,0.9)',
+  destinationFar: 'rgba(236,208,150,0.65)',
+  destinationText: 'rgba(70,56,48,0.38)',
+  destinationFrame: 'rgba(40,38,62,0.7)',
+  headlight: '#efe6d2',
+  tailLight: '#b66e6c',
+  housing: 'rgba(34,34,56,0.92)',
+} as const;
+
 /** What marks a dead end (recorded each frame, for tests): the striped buffer stop and warning lamps on a parked train
  *  with no ramp, and the striped front of an oncoming train. */
 export type DeadEndKind = 'buffer-stop' | 'oncoming';
@@ -134,8 +155,11 @@ export function createScene(context: CanvasRenderingContext2D, width: number, he
     context, width, height, focal, horizonY, cameraHeight, sprites,
     sky: createSky(width, horizonY, SKY_MARGIN, height),
     haze: createHaze(width, height * 0.08 + 2),
-    trainRamps: TRAIN_COLORS.map(color => ({ body: solidRamp(color), side: solidRamp(color, 0.82), dark: solidRamp(color, 0.64),
-      roof: solidRamp([Math.min(255, color[0] * 0.55 + 112), Math.min(255, color[1] * 0.55 + 112), Math.min(255, color[2] * 0.55 + 112)], 1.05) })),
+    trainRamps: TRAIN_COLORS.map((color, index) => {
+      const body = index === 4 ? color : muteLivery(color);
+      return { body: solidRamp(body), side: solidRamp(body, 0.82), dark: solidRamp(body, 0.64),
+        roof: solidRamp([Math.min(255, body[0] * 0.55 + 112), Math.min(255, body[1] * 0.55 + 112), Math.min(255, body[2] * 0.55 + 112)], 1.05) };
+    }),
     buildingRamps: BUILDING_COLORS.map(color => ({ wall: litRamp(color, 0.7, 0.85), end: litRamp(color, 0.84, 0.85) })),
     props: Object.fromEntries(Object.entries(PROP_COLORS).map(([name, color]) =>
       [name, BARRIER_COLORS.has(name) ? barrierRamp(color) : solidRamp(color)])) as Scene['props'],
@@ -742,7 +766,8 @@ function drawTrain(scene: Scene, x: number, near: number, far: number, colorInde
       context.beginPath();
       sideQuad(context, sideX, 1.15, 1.35, near, far);
       context.fill();
-      context.fillStyle = fog < 4 ? 'rgba(228,192,144,0.58)' : 'rgba(228,192,144,0.4)';
+      // warm lit windows on a moving train; dark, unlit panes on a parked one
+      context.fillStyle = isMoving ? (fog < 4 ? TRAIN_LOOK.movingWindow : TRAIN_LOOK.movingWindowFar) : TRAIN_LOOK.parkedWindow;
       context.beginPath();
       for (let z = near + 1.1; z < far - 1.5; z += 2.2) {
         if ((z - near) % CAR_LENGTH > CAR_LENGTH - 1.6) continue;
@@ -779,19 +804,38 @@ function drawTrain(scene: Scene, x: number, near: number, far: number, colorInde
       hazardBoard(scene, left + 0.06, right - 0.06, 0.46, 1.12, near - 0.02, level, fog);
       scene.deadEnds.push({ kind: front === FRONT_BUFFER_STOP ? 'buffer-stop' : 'oncoming', x, z: near });
     }
-    // the cab window: dark glass with a faint warm glow from inside
-    context.fillStyle = 'rgba(46,48,88,0.78)';
+    // the cab window: a warm glow on a moving train, dark unlit glass on a parked one
+    context.fillStyle = isMoving ? TRAIN_LOOK.cabMoving : TRAIN_LOOK.cabParked;
     context.beginPath();
     frontRect(context, left + 0.3, right - 0.3, 1.75, 2.85, near);
     context.fill();
-    context.fillStyle = 'rgba(255,200,140,0.22)';
-    context.beginPath();
-    frontRect(context, left + 0.3, right - 0.3, 1.75, 2.2, near);
-    context.fill();
+    if (isMoving) {
+      context.fillStyle = TRAIN_LOOK.cabMovingGlow;
+      context.beginPath();
+      frontRect(context, left + 0.3, right - 0.3, 1.75, 2.2, near);
+      context.fill();
+    }
     context.beginPath();
     frontRect(context, left, right, 0, TRAIN_HEIGHT, near);
     rim(context, near);
-    // headlights on a train coming at you, red tail lights on a parked one
+    // a lit destination sign above the cab on a train coming at you
+    if (isMoving) {
+      context.fillStyle = TRAIN_LOOK.destinationFrame;
+      context.beginPath();
+      frontRect(context, left + 0.38, right - 0.38, 2.9, 3.18, near);
+      context.fill();
+      context.fillStyle = fog < 4 ? TRAIN_LOOK.destination : TRAIN_LOOK.destinationFar;
+      context.beginPath();
+      frontRect(context, left + 0.44, right - 0.44, 2.94, 3.15, near);
+      context.fill();
+      context.fillStyle = TRAIN_LOOK.destinationText;
+      context.beginPath();
+      frontRect(context, left + 0.58, x - 0.08, 2.99, 3.1, near);
+      frontRect(context, x + 0.12, right - 0.7, 2.99, 3.1, near);
+      context.fill();
+      if (near < 100) glowAt(context, sprites.whiteGlow, screenX(x, near), screenY(3.04, near), 0.9 * scaleAt(near));
+    }
+    // headlights and a track beam on a train coming at you; dark housings and a small red tail light on a parked one
     const scale = scaleAt(near);
     const lightY = screenY(0.8, near);
     const lightRadius = 0.15 * scale;
@@ -799,12 +843,15 @@ function drawTrain(scene: Scene, x: number, near: number, far: number, colorInde
       const lightX = screenX(x + side * 0.7, near);
       if (isMoving) {
         glowAt(context, sprites.whiteGlow, lightX, lightY, Math.max(10, lightRadius * (13 + Math.sin(time * 10))));
-        context.fillStyle = '#efe6d2';
+        context.fillStyle = TRAIN_LOOK.headlight;
+        context.beginPath(); context.arc(lightX, lightY, lightRadius, 0, Math.PI * 2); context.fill();
       } else {
-        if (near < 120) glowAt(context, sprites.redGlow, lightX, lightY, lightRadius * 6);
-        context.fillStyle = '#e09690';
+        context.fillStyle = TRAIN_LOOK.housing;
+        context.beginPath(); context.arc(lightX, lightY, lightRadius * 1.15, 0, Math.PI * 2); context.fill();
+        if (near < 120) glowAt(context, sprites.redGlow, lightX, lightY, lightRadius * 3.2);
+        context.fillStyle = TRAIN_LOOK.tailLight;
+        context.beginPath(); context.arc(lightX, lightY, lightRadius * 0.62, 0, Math.PI * 2); context.fill();
       }
-      context.beginPath(); context.arc(lightX, lightY, lightRadius, 0, Math.PI * 2); context.fill();
     }
     // a parked dead end: two warning lamps on the roof corners (a ramp-able train has none)
     if (front === FRONT_BUFFER_STOP) warningLamps(scene, x, near, TRAIN_HEIGHT + 0.3, 0.82, time);
