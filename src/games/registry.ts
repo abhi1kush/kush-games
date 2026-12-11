@@ -368,6 +368,18 @@ export const games: GameDefinition[] = [
     releaseYear: 2026,
     component: lazy(() => import('./metrodash/MetroDash')),
   },
+  {
+    id: 'fruit-merge',
+    title: 'Fruit Merge',
+    tagline: 'Drop fruit. Match two. Grow a watermelon.',
+    description: 'Drop cute fruits into a jar. When two of the same fruit touch, they pop and merge into the next bigger one — cherry, strawberry, grape, lemon, orange, apple, peach, pineapple, coconut, melon and finally watermelon (two watermelons clear for a big bonus). Fruits roll, stack and settle like real ones, so plan where each one lands. Only the five smallest fruits drop, and a preview shows what comes next. If fruit stays above the dashed line for 2 seconds, the jar is full and the game ends. Your best score is saved. The physics and merging run in Rust compiled to WebAssembly.',
+    categories: ['Puzzle', 'Arcade'],
+    status: 'playable',
+    artwork: { gradientFrom: '#fbe3d3', gradientTo: '#cfe8d8', accentColor: '#d9788a', glyph: '🍉' },
+    controls: 'Mouse or ←/→ (A/D) to aim; click, Space or ↓ to drop; P pause; M mute; Enter play again; on phones drag to aim and lift to drop',
+    releaseYear: 2026,
+    component: lazy(() => import('./fruitmerge/FruitMerge')),
+  },
 ];
 
 /** Genre filter chips on the home page, in this order (only genres that have a playable game are shown). */

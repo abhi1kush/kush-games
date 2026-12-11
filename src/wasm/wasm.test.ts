@@ -85,7 +85,7 @@ beforeAll(() => {
 
 describe('wasm bindings', () => {
   it('every game .wasm stays small (< 40 KB raw)', () => {
-    for (const name of ['breakout', 'checkers', 'connect_four', 'kush_jump', 'antariksh_defenders', 'mithai_match', 'ludo', 'snakes_ladders', 'fleet_clash', 'carrom', 'jal_path', 'paani_pour', 'ember_lane', 'pralay_run', 'ghat_climb', 'zombie_road', 'little_painter', 'alpine_sled', 'metro_dash']) expect(wasmBytes(name).length, name).toBeLessThan(40 * 1024);
+    for (const name of ['breakout', 'checkers', 'connect_four', 'kush_jump', 'antariksh_defenders', 'mithai_match', 'ludo', 'snakes_ladders', 'fleet_clash', 'carrom', 'jal_path', 'paani_pour', 'ember_lane', 'pralay_run', 'ghat_climb', 'zombie_road', 'little_painter', 'alpine_sled', 'metro_dash', 'fruit_merge']) expect(wasmBytes(name).length, name).toBeLessThan(40 * 1024);
   });
 
   it('Ghat Climb: gas rolls the jeep and burns fuel', () => {
