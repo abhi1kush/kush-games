@@ -37,7 +37,7 @@ describe('Fruit Merge engine mirror', () => {
     expect(FruitMerge.jar_width()).toBe(JAR_WIDTH);
     expect(FruitMerge.jar_height()).toBe(JAR_HEIGHT);
     expect(FruitMerge.danger_y()).toBe(DANGER_Y);
-    expect(FruitMerge.drop_y()).toBe(DROP_Y);
+    expect(FruitMerge.drop_y()).toBeCloseTo(DROP_Y, 4);
     expect(FruitMerge.tier_count()).toBe(TIER_COUNT);
     expect(FruitMerge.spawn_tiers()).toBe(SPAWN_TIERS);
     RADII.forEach((radius, tier) => expect(FruitMerge.radius_of(tier)).toBe(radius));
@@ -155,7 +155,7 @@ describe('Fruit Merge rules', () => {
     const game = new FruitMerge(10);
     game.debug_set_merging(false);
     let fired = 0;
-    for (const [tier, y] of [[10, 442], [9, 220], [8, 40]]) { game.debug_spawn(tier, 200, y); fired |= play(game, 1.5); }
+    for (const [tier, y] of [[10, JAR_HEIGHT - 118], [9, JAR_HEIGHT - 340], [8, 40]]) { game.debug_spawn(tier, 200, y); fired |= play(game, 1.5); }
     // a moment over the line is only a warning
     expect(fired & Events.warning).toBeTruthy();
     const view = createRenderView(memory, game);

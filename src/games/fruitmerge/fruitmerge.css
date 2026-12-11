@@ -10,8 +10,8 @@
 .fruit-merge__next small { color: #9b8574; }
 .fruit-merge__preview { display: block; }
 .fruit-merge__buttons { display: flex; gap: 6px; align-items: center; }
-/* the jar view keeps its shape (448 × 590 jar units) and is as big as fits */
-.fruit-merge__stage { position: relative; aspect-ratio: 448 / 590; width: min(calc(100vw - 16px), 560px, calc((100svh - 150px) * 0.759)); min-width: 240px;
+/* the jar view keeps its shape (444 × 702 jar units) and is as big as fits */
+.fruit-merge__stage { position: relative; aspect-ratio: 444 / 702; width: min(calc(100vw - 16px), 560px, calc((100svh - 150px) * 0.6325)); min-width: 240px;
   border-radius: 14px; overflow: hidden; background: #fbefe2; contain: layout paint; touch-action: none;
   box-shadow: 0 10px 28px rgba(120,90,70,0.22), 0 0 0 1px rgba(214,190,170,0.55); }
 .fruit-merge__canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
@@ -43,7 +43,7 @@
   .game-shell.fruit-merge { flex-direction: row; align-items: flex-start; justify-content: center; padding-top: 6px; padding-bottom: 6px; gap: 10px; }
   .fruit-merge__bar { flex-direction: column; width: auto; gap: 8px; }
   .fruit-merge__buttons { flex-direction: column; }
-  .fruit-merge__stage { min-width: 0; width: calc((100svh - 84px) * 0.759); }
+  .fruit-merge__stage { min-width: 0; width: calc((100svh - 84px) * 0.6325); }
 }
 /* narrow phones: a tighter bar so it stays on one or two short rows */
 @media (max-width: 420px) {

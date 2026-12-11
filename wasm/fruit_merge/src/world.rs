@@ -1,5 +1,5 @@
 //! The Fruit Merge jar: circles under gravity that collide, stack, roll and rest, and merge into the next fruit when two
-//! of the same kind touch. Units are jar units (the jar is 400 wide and 560 tall), y grows downwards, seconds are seconds.
+//! of the same kind touch. Units are jar units (the jar is 400 wide and 672 tall), y grows downwards, seconds are seconds.
 //!
 //! The solver is a small sequential-impulse one, stepped at a fixed 1/120 s in 4 sub-steps:
 //! gravity → contact velocities (with speculative contacts, so nothing can pass through anything) → move →
@@ -7,11 +7,11 @@
 
 pub const JAR_WIDTH: f32 = 400.0;
 /// The jar floor (the jar's inside runs from y = 0 at its rim down to here).
-pub const JAR_HEIGHT: f32 = 560.0;
+pub const JAR_HEIGHT: f32 = 672.0;
 /// The warning line: a settled fruit whose top stays above it for GAME_OVER_SECONDS ends the game.
-pub const DANGER_Y: f32 = 110.0;
+pub const DANGER_Y: f32 = 132.0;
 /// Where the fruit in hand waits before it is dropped (its centre).
-pub const DROP_Y: f32 = 56.0;
+pub const DROP_Y: f32 = 67.2;
 pub const TIER_COUNT: usize = 11;
 /// Only the smallest tiers (cherry … orange) are handed to the player.
 pub const SPAWN_TIERS: u32 = 5;

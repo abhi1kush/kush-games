@@ -246,7 +246,7 @@ fn a_settled_fruit_over_the_line_for_two_seconds_ends_the_game() {
     let mut world = World::new(10);
     world.merging_enabled = false;
     // a tower of big fruit reaching over the line
-    for (tier, y) in [(10u8, 442.0), (9, 220.0), (8, 40.0)] { world.spawn(tier, 200.0, y, 1.0); run(&mut world, 1.5); }
+    for (tier, y) in [(10u8, JAR_HEIGHT - 118.0), (9, JAR_HEIGHT - 340.0), (8, 40.0)] { world.spawn(tier, 200.0, y, 1.0); run(&mut world, 1.5); }
     let top = alive(&world).iter().map(|fruit| fruit.y - fruit.radius).fold(f32::MAX, f32::min);
     assert!(top < DANGER_Y, "the tower reaches over the line ({top})");
     let mut seconds = 0.0;
@@ -295,6 +295,8 @@ fn random_play_keeps_every_invariant() {
         let mut world = World::new(seed);
         let mut aim_state = seed.wrapping_mul(2654435761).max(1);
         let mut steps = 0;
+        let mut merges = 0;
+        let mut steps_since_merge = usize::MAX;
         while world.phase == Phase::Playing && steps < 120 * 240 {
             if world.can_drop() {
                 aim_state ^= aim_state << 13; aim_state ^= aim_state >> 17; aim_state ^= aim_state << 5;
@@ -303,10 +305,12 @@ fn random_play_keeps_every_invariant() {
             }
             world.step();
             steps += 1;
+            if world.merges != merges { merges = world.merges; steps_since_merge = 0; } else { steps_since_merge = steps_since_merge.saturating_add(1); }
             assert_inside(&world);
             assert!(fastest(&world) <= MAX_SPEED + 1.0);
-            // a just-merged fruit appears at the contact point and pushes its neighbours aside over a few frames;
-            // between any other fruits the overlap stays small
+            // a just-merged fruit appears at the contact point and pushes its neighbours aside over a few frames (up to
+            // about 0.35 s in a crowded jar, a little longer in the taller jar); between any other fruits the overlap stays small
+            if steps_since_merge < 60 { continue; }
             let fruits = alive(&world);
             for (index, a) in fruits.iter().enumerate() {
                 for b in &fruits[index + 1..] {

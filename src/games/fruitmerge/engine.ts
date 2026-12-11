@@ -5,11 +5,11 @@ let ready: Promise<WebAssembly.Memory> | null = null;
 export const loadFruitMergeEngine = () => (ready ??= init().then(exports => exports.memory));
 export { FruitMerge };
 
-/** Mirrors wasm/fruit_merge/src/world.rs (checked by a test). Jar units: 400 wide, 560 tall, y grows downwards. */
+/** Mirrors wasm/fruit_merge/src/world.rs (checked by a test). Jar units: 400 wide, 672 tall, y grows downwards. */
 export const JAR_WIDTH = 400;
-export const JAR_HEIGHT = 560;
-export const DANGER_Y = 110;
-export const DROP_Y = 56;
+export const JAR_HEIGHT = 672;
+export const DANGER_Y = 132;
+export const DROP_Y = 67.2;
 export const TIER_COUNT = 11;
 export const SPAWN_TIERS = 5;
 export const RADII = [17, 23, 30, 37, 46, 56, 66, 77, 89, 102, 118] as const;

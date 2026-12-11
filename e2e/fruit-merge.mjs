@@ -16,9 +16,9 @@ const gameUrl = `${siteUrl}?fruitTest#/play/fruit-merge`;
 const SAVE_KEY = 'kush-games:fruit-merge:save:v1';
 const BEST_KEY = 'kush-games-fruit-merge-best';
 // src/games/fruitmerge/engine.ts and scene.ts
-const JAR_WIDTH = 400, JAR_HEIGHT = 560;
+const JAR_WIDTH = 400, JAR_HEIGHT = 672;
 const RADII = [17, 23, 30, 37, 46, 56, 66, 77, 89, 102, 118];
-const VIEW = { left: -22, top: -4, width: 444, height: 590 };
+const VIEW = { left: -22, top: -4, width: 444, height: 702 };
 const Phase = { playing: '0', gameOver: '1' };
 const Events = { drop: 1, merge: 2, gameOver: 8, warning: 32, land: 64 };
 
@@ -127,6 +127,22 @@ const report = {};
 try {
   // ---------- hub ----------
   const desktop = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  // record every tone the game starts (frequency and the audio context state), to check the merge sound
+  await desktop.addInitScript(() => {
+    window.__tones = [];
+    const Native = window.AudioContext;
+    window.AudioContext = class extends Native {
+      createOscillator() {
+        const oscillator = super.createOscillator();
+        const setFrequency = oscillator.frequency.setValueAtTime.bind(oscillator.frequency);
+        let frequency = null;
+        oscillator.frequency.setValueAtTime = (value, time) => { frequency = value; return setFrequency(value, time); };
+        const start = oscillator.start.bind(oscillator);
+        oscillator.start = (...args) => { window.__tones.push({ frequency, state: this.state }); return start(...args); };
+        return oscillator;
+      }
+    };
+  });
   const page = await desktop.newPage();
   watchErrors(page);
   await page.goto(siteUrl, { waitUntil: 'networkidle' });
@@ -270,6 +286,37 @@ try {
   await cdpDesktop.send('Emulation.setCPUThrottlingRate', { rate: 1 });
   check(report.slowCpu.work.p95 < 16.7 && report.slowCpu.frame.average < 20, `4× slower CPU: work p95 ${report.slowCpu.work.p95} ms, frame avg ${report.slowCpu.frame.average} ms (60 fps)`);
 
+  // ---------- merge sound ----------
+  const tones = () => page.evaluate(() => window.__tones.map(tone => Math.round(tone.frequency)));
+  const clearTones = () => page.evaluate(() => { window.__tones.length = 0; });
+  // merge two fruits of `tier` by placing them one above the other
+  const mergePair = async tier => {
+    await game(page, `game.restart(4); game.debug_clear(); game.debug_spawn(value, 200, 672 - game.constructor.radius_of(value)); game.debug_spawn(value, 200, 672 - 3 * game.constructor.radius_of(value) - 20)`, tier);
+    await waitFor(async () => await game(page, 'return game.merges()') >= 1, 3000);
+    await page.waitForTimeout(300);
+  };
+  await clearTones();
+  await mergePair(0);
+  const cherryMerge = await tones();
+  check(cherryMerge.length >= 2, `a merge plays its sound (${cherryMerge.length} tones: ${cherryMerge.join(', ')} Hz)`);
+  check(await page.evaluate(() => window.__tones.every(tone => tone.state === 'running')), 'the merge sound plays on a running audio context (after the first click or key)');
+  await clearTones();
+  await mergePair(6);
+  const peachMerge = await tones();
+  check(peachMerge.length >= 2 && Math.max(...peachMerge) < Math.max(...cherryMerge), `bigger fruits merge with a lower pop (cherry ${Math.max(...cherryMerge)} Hz, peach ${Math.max(...peachMerge)} Hz)`);
+  // a chain: two cherries merge into a strawberry on top of a strawberry, which merges again
+  await clearTones();
+  await game(page, 'game.restart(4); game.debug_clear(); game.debug_spawn(1, 200, 672 - 23); game.debug_spawn(0, 200, 672 - 46 - 17); game.debug_spawn(0, 200, 672 - 46 - 34 - 17 - 20)');
+  check(await waitFor(async () => await game(page, 'return game.merges()') >= 2, 4000), 'a chain of two merges happens');
+  await page.waitForTimeout(400);
+  const chainTones = await tones();
+  check(chainTones.length >= 4, `every merge in a chain plays (${chainTones.length} tones)`);
+  await page.keyboard.press('m');
+  await clearTones();
+  await mergePair(2);
+  check((await tones()).length === 0 && await page.getByTestId('mute').getAttribute('aria-pressed') === 'true', 'no merge sound while muted');
+  await page.keyboard.press('m');
+
   // ---------- pause ----------
   await game(page, 'game.restart(8); game.debug_spawn(2, 200, 150)');
   await page.keyboard.press('p');
@@ -306,9 +353,9 @@ try {
   await page.keyboard.press('p');
 
   // ---------- game over → play again ----------
-  await game(page, 'game.restart(10); game.debug_set_merging(false); game.debug_spawn(10, 200, 442)');
+  await game(page, 'game.restart(10); game.debug_set_merging(false); game.debug_spawn(10, 200, 554)');
   await page.waitForTimeout(1500);
-  await game(page, 'game.debug_spawn(9, 200, 220)');
+  await game(page, 'game.debug_spawn(9, 200, 332)');
   await page.waitForTimeout(1500);
   const overEvents = collectEvents(page, 4500);
   await game(page, 'game.debug_spawn(8, 200, 40)');
@@ -328,13 +375,14 @@ try {
   check(await waitFor(async () => await phaseOf(page) === Phase.playing, 1000) && await game(page, 'return game.fruit_count() + game.score()') === 0, 'Play again empties the jar');
 
   // ---------- best score ----------
-  await game(page, 'game.restart(3); game.debug_set_merging(false); game.debug_spawn(4, 100, 500); game.debug_spawn(4, 300, 500); game.debug_set_merging(true)');
-  await game(page, 'game.debug_spawn(0, 60, 520); game.debug_spawn(0, 60, 480)');
+  await game(page, 'game.restart(3); game.debug_set_merging(false); game.debug_spawn(4, 100, 612); game.debug_spawn(4, 300, 612); game.debug_set_merging(true)');
+  await game(page, 'game.debug_spawn(0, 60, 632); game.debug_spawn(0, 60, 592)');
   await page.waitForTimeout(800);
   const scoreNow = await game(page, 'return game.score()');
-  await game(page, 'game.debug_set_merging(false); game.debug_spawn(10, 200, 442)');
+  // clear the jar (keeping the score) so the tower stacks the same way as the first time
+  await game(page, 'game.debug_clear(); game.debug_set_merging(false); game.debug_spawn(10, 200, 554)');
   await page.waitForTimeout(1500);
-  await game(page, 'game.debug_spawn(9, 200, 220)');
+  await game(page, 'game.debug_spawn(9, 200, 332)');
   await page.waitForTimeout(1500);
   await game(page, 'game.debug_spawn(8, 200, 40)');
   check(await waitFor(async () => await phaseOf(page) === Phase.gameOver, 6000), 'a second game over');
