@@ -94,3 +94,45 @@
   .snake-game__stats dd { font-size: 18px; }
   .snake-game__primary { padding: 8px 22px; font-size: 16px; }
 }
+
+/* ---------- Clockwise / anticlockwise turn buttons ---------- */
+/* Desktop and phone landscape: the buttons sit either side of the board, just outside it.
+   Phone portrait: the board slot dissolves and the buttons drop below the D-pad as a row. */
+.snake-game__board-slot { position: relative; width: var(--board-size); }
+.snake-game__turn-controls { position: absolute; top: 50%; left: 0; right: 0; transform: translateY(-50%);
+  display: flex; justify-content: space-between; pointer-events: none; }
+.snake-game__turn-button { pointer-events: auto; position: absolute; top: 50%; transform: translateY(-50%);
+  width: 76px; min-height: 84px; padding: 8px 4px; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 2px; border-radius: 12px; border: 1px solid rgba(125, 255, 149, 0.28);
+  background: rgba(125, 255, 149, 0.08); color: #d9fbe1; font: inherit; cursor: pointer; touch-action: manipulation; }
+.snake-game__turn-button--anticlockwise { right: calc(100% + 10px); }
+.snake-game__turn-button--clockwise { left: calc(100% + 10px); }
+.snake-game__turn-button:hover { background: rgba(125, 255, 149, 0.16); }
+.snake-game__turn-button:active { background: rgba(70, 211, 105, 0.35); }
+.snake-game__turn-button:focus-visible { outline: 2px solid #b8ffc4; outline-offset: 2px; }
+.snake-game__turn-icon { font-size: 30px; line-height: 1; color: #b8ffc4; }
+.snake-game__turn-label { font-size: 11px; font-weight: 700; line-height: 1.1; }
+.snake-game__turn-key { font-size: 10px; font-weight: 700; color: #9fcfaa; border: 1px solid rgba(125, 255, 149, 0.3);
+  border-radius: 4px; padding: 0 5px; margin-top: 2px; }
+
+@media (max-width: 760px) and (orientation: portrait), (pointer: coarse) and (orientation: portrait) {
+  .snake-game__board-slot { display: contents; }
+  .snake-game__board { order: 1; }
+  .snake-game__dpad { order: 2; }
+  .snake-game__turn-controls { order: 3; position: static; transform: none; justify-content: center; gap: 14px;
+    pointer-events: auto; }
+  .snake-game__turn-button { position: static; transform: none; width: 150px; min-height: 52px; flex-direction: row; gap: 8px; }
+  .snake-game__turn-icon { font-size: 26px; }
+  .snake-game__turn-label { font-size: 13px; }
+  .snake-game__turn-key { display: none; }
+}
+/* Landscape phones: keep the board's old shrinking behaviour (the slot is the flex item now) and
+   move the turn buttons down beside the D-pad, in the empty space either side of it. */
+@media (max-width: 760px) and (orientation: landscape), (pointer: coarse) and (orientation: landscape) {
+  .snake-game__board-slot { display: contents; }
+  .snake-game__turn-controls { top: auto; bottom: 20px; height: 162px; transform: none; }
+  .snake-game__turn-button { width: 72px; min-height: 76px; }
+  .snake-game__turn-button--anticlockwise { right: calc(50% + 101px); }
+  .snake-game__turn-button--clockwise { left: calc(50% + 101px); }
+  .snake-game__turn-key { display: none; }
+}

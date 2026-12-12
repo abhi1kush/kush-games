@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  wrapCoordinate, changeDirection, createInitialState, FASTEST_TICK_MS, INITIAL_LENGTH, pauseGame, spawnApple, SnakeState,
+  wrapCoordinate, changeDirection, createInitialState, isOpposite, rotateDirection, turnRelative, FASTEST_TICK_MS, INITIAL_LENGTH, pauseGame, spawnApple, SnakeState,
   startGame, STARTING_TICK_MS, step, tickInterval, togglePause,
 } from './game';
 
@@ -213,5 +213,88 @@ describe('pause and speed', () => {
     expect(tickInterval(0)).toBe(STARTING_TICK_MS);
     expect(tickInterval(5)).toBeLessThan(tickInterval(0));
     expect(tickInterval(1000)).toBe(FASTEST_TICK_MS);
+  });
+});
+
+describe('turnRelative', () => {
+  const headings = ['up', 'right', 'down', 'left'] as const;
+
+  it('rotates every heading 90° clockwise and anticlockwise', () => {
+    expect(headings.map(heading => rotateDirection(heading, 'clockwise'))).toEqual(['right', 'down', 'left', 'up']);
+    expect(headings.map(heading => rotateDirection(heading, 'anticlockwise'))).toEqual(['left', 'up', 'right', 'down']);
+    for (const heading of headings) {
+      expect(rotateDirection(rotateDirection(heading, 'clockwise'), 'anticlockwise')).toBe(heading);
+      expect(isOpposite(heading, rotateDirection(heading, 'clockwise'))).toBe(false);
+    }
+  });
+
+  it('turns relative to the current direction when nothing is queued', () => {
+    for (const heading of headings) {
+      const state = runningState({ direction: heading, apple: { x: 0, y: 0 } });
+      expect(turnRelative(state, 'clockwise').directionQueue).toEqual([rotateDirection(heading, 'clockwise')]);
+      expect(turnRelative(state, 'anticlockwise').directionQueue).toEqual([rotateDirection(heading, 'anticlockwise')]);
+    }
+  });
+
+  it('turns relative to the last queued turn, not the current direction', () => {
+    let state = runningState({ apple: { x: 0, y: 0 } }); // facing right
+    state = changeDirection(state, 'up');
+    state = turnRelative(state, 'clockwise'); // relative to queued up → right
+    expect(state.directionQueue).toEqual(['up', 'right']);
+    state = turnRelative(state, 'clockwise'); // relative to queued right → down
+    expect(state.directionQueue).toEqual(['up', 'right', 'down']);
+  });
+
+  it('two quick clockwise presses make a U-turn, never a reverse into itself on one step', () => {
+    let state = runningState({ apple: { x: 0, y: 0 } });
+    state = turnRelative(state, 'clockwise'); // right → down
+    state = turnRelative(state, 'clockwise'); // down → left
+    expect(state.directionQueue).toEqual(['down', 'left']);
+    state = step(state);
+    expect(state.direction).toBe('down');
+    expect(state.snake[0]).toEqual({ x: 5, y: 6 });
+    state = step(state);
+    expect(state.direction).toBe('left');
+    expect(state.snake[0]).toEqual({ x: 4, y: 6 });
+    expect(state.status).toBe('running');
+  });
+
+  it('opposite quick presses cancel out', () => {
+    let state = runningState({ apple: { x: 0, y: 0 } });
+    state = turnRelative(state, 'clockwise'); // down
+    state = turnRelative(state, 'anticlockwise'); // back to right
+    expect(state.directionQueue).toEqual(['down', 'right']);
+  });
+
+  it('four presses the same way come back to the original heading, within the queue limit', () => {
+    let state = runningState({ apple: { x: 0, y: 0 } });
+    for (let press = 0; press < 4; press++) state = turnRelative(state, 'anticlockwise');
+    expect(state.directionQueue).toEqual(['up', 'left', 'down']); // 4th turn dropped: queue holds 3
+    state = runningState({ apple: { x: 0, y: 0 } });
+    const movedDirections: string[] = [];
+    for (let press = 0; press < 4; press++) {
+      state = turnRelative(state, 'clockwise');
+      state = step(state);
+      movedDirections.push(state.direction);
+    }
+    expect(movedDirections).toEqual(['down', 'left', 'up', 'right']);
+    expect(state.status).toBe('running');
+  });
+
+  it('mixes with arrow-key turns', () => {
+    let state = runningState({ apple: { x: 0, y: 0 } });
+    state = turnRelative(state, 'anticlockwise'); // right → up
+    state = changeDirection(state, 'down'); // reverse of queued up: ignored, as before
+    expect(state.directionQueue).toEqual(['up']);
+    state = changeDirection(state, 'left');
+    state = turnRelative(state, 'anticlockwise'); // relative to queued left → down
+    expect(state.directionQueue).toEqual(['up', 'left', 'down']);
+  });
+
+  it('can turn before starting and does nothing after game over', () => {
+    const ready = turnRelative(createInitialState(10, 10, firstCell), 'clockwise');
+    expect(ready.directionQueue).toEqual(['down']);
+    const over = runningState({ status: 'over' });
+    expect(turnRelative(over, 'clockwise')).toBe(over);
   });
 });

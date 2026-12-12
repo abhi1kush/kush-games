@@ -3,7 +3,7 @@ import { canvasPixelSize, diffBoard } from './boardDiff';
 import { CanvasBoardRenderer } from './canvasRenderer';
 import {
   changeDirection, CONSTANT_SPEEDS, createInitialState, currentTickMs, describeSpeedSetting, Direction, formatMultiplier,
-  GameStatus, setSpeed, SnakeState, SpeedSetting, speedMultiplier, startGame, step, togglePause,
+  GameStatus, RelativeTurn, setSpeed, SnakeState, SpeedSetting, speedMultiplier, startGame, step, togglePause, turnRelative,
 } from './game';
 import { BestScoreDetails, readBestDetails, readBestScore, readSpeedSetting, saveBestScore, saveSpeedSetting } from './settings';
 import { createSnakeSaveSlot, restoreSnake, serializeSnake } from './save';
@@ -14,6 +14,10 @@ const MINIMUM_SWIPE_DISTANCE = 24;
 const KEY_TO_DIRECTION: Record<string, Direction> = {
   ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
   w: 'up', s: 'down', a: 'left', d: 'right', W: 'up', S: 'down', A: 'left', D: 'right',
+};
+/** Relative turns: Q turns anticlockwise (left), E turns clockwise (right). A and D already steer. */
+const KEY_TO_RELATIVE_TURN: Record<string, RelativeTurn> = {
+  q: 'anticlockwise', Q: 'anticlockwise', e: 'clockwise', E: 'clockwise',
 };
 
 /** Order the header chip cycles through: speeding up, then each constant speed. */
@@ -165,6 +169,14 @@ export default function Snake() {
     });
   }, [updateGame]);
 
+  /** Turn 90° clockwise or anticlockwise relative to where the snake is heading; also starts a ready game. */
+  const turnSnake = useCallback((turn: RelativeTurn) => {
+    updateGame(current => {
+      const turned = turnRelative(current, turn);
+      return turned.status === 'ready' ? startGame(turned) : turned;
+    });
+  }, [updateGame]);
+
   const restart = useCallback(() => {
     saveSlot.clear();
     setIsNewBestScore(false);
@@ -266,6 +278,8 @@ export default function Snake() {
       if (!isMutedRef.current) unlockAudio();
       const direction = KEY_TO_DIRECTION[event.key];
       if (direction) { event.preventDefault(); steerSnake(direction); return; }
+      const relativeTurn = KEY_TO_RELATIVE_TURN[event.key];
+      if (relativeTurn) { event.preventDefault(); turnSnake(relativeTurn); return; }
       if (event.key === ' ' || event.key === 'Spacebar') { event.preventDefault(); handlePrimaryAction(); return; }
       if (event.key === 'p' || event.key === 'P') { updateGame(togglePause); return; }
       if (event.key === 'm' || event.key === 'M') { toggleMute(); return; }
@@ -274,7 +288,7 @@ export default function Snake() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [steerSnake, handlePrimaryAction, updateGame, toggleMute]);
+  }, [steerSnake, turnSnake, handlePrimaryAction, updateGame, toggleMute]);
 
   // Pause when the tab is hidden (this also stops the interval and saves the game).
   useEffect(() => {
@@ -307,7 +321,7 @@ export default function Snake() {
       if (!isMutedRef.current) unlockAudio();
       const target = event.target as HTMLElement;
       // Swipes may start anywhere, even on overlay buttons (a tap still clicks); only the D-pad is excluded.
-      if (event.touches.length !== 1 || target.closest('.snake-game__dpad, .snake-game__header')) return;
+      if (event.touches.length !== 1 || target.closest('.snake-game__dpad, .snake-game__header, .snake-game__turn-button')) return;
       isTracking = true;
       startX = event.touches[0].clientX;
       startY = event.touches[0].clientY;
@@ -344,6 +358,21 @@ export default function Snake() {
     steerSnake(direction);
   };
 
+  const pressTurnButton = (turn: RelativeTurn) => (event: React.PointerEvent) => {
+    event.preventDefault();
+    turnSnake(turn);
+  };
+
+  const turnButton = (turn: RelativeTurn) => (
+    <button type="button" className={`snake-game__turn-button snake-game__turn-button--${turn}`}
+      onPointerDown={pressTurnButton(turn)} data-testid={`snake-turn-${turn}`}
+      aria-label={turn === 'clockwise' ? 'Turn clockwise' : 'Turn anticlockwise'}>
+      <span className="snake-game__turn-icon" aria-hidden="true">{turn === 'clockwise' ? '↻' : '↺'}</span>
+      <span className="snake-game__turn-label">{turn === 'clockwise' ? 'Clockwise' : 'Anticlockwise'}</span>
+      <span className="snake-game__turn-key" aria-hidden="true">{turn === 'clockwise' ? 'E' : 'Q'}</span>
+    </button>
+  );
+
   const isPlaying = status === 'running' || status === 'paused';
   const currentMultiplier = speedMultiplier(tickMs);
   const finalState = gameStateRef.current;
@@ -376,48 +405,55 @@ export default function Snake() {
           </div>
         </header>
 
-        <div className="snake-game__board" ref={boardRef} data-testid="snake-board">
-          <canvas ref={canvasRef} className="snake-game__canvas" data-testid="snake-canvas" role="img" aria-label="Snake board" />
-          <div className="snake-game__floating-points" ref={floatingPointsRef} data-testid="snake-floating-points" aria-hidden="true" />
+        <div className="snake-game__board-slot">
+          <div className="snake-game__turn-controls" aria-label="Turn buttons">
+            {turnButton('anticlockwise')}
+            {turnButton('clockwise')}
+          </div>
+          <div className="snake-game__board" ref={boardRef} data-testid="snake-board">
+            <canvas ref={canvasRef} className="snake-game__canvas" data-testid="snake-canvas" role="img" aria-label="Snake board" />
+            <div className="snake-game__floating-points" ref={floatingPointsRef} data-testid="snake-floating-points" aria-hidden="true" />
 
-          {status === 'ready' && (
-            <div className="snake-game__overlay" data-testid="snake-start">
-              <div className="snake-game__overlay-glyph" aria-hidden="true">🐍🍎</div>
-              <h2>Snake</h2>
-              <p className="snake-game__intro">Eat apples and grow longer. The edges wrap around, so just don’t bite yourself.</p>
-              <SpeedPicker speed={speedSetting} onChange={chooseSpeed} />
-              <p className="snake-game__scoring">Each apple: <b>10 × speed × length bonus</b></p>
-              <button type="button" className="snake-game__primary" onClick={() => updateGame(startGame)} data-testid="snake-start-button">▶ Start</button>
-              <p className="snake-game__hint">Arrow keys / WASD or swipe · Space to pause · M to mute</p>
-            </div>
-          )}
-          {status === 'paused' && (
-            <div className="snake-game__overlay" data-testid="snake-paused" data-restored={isRestored ? 'true' : 'false'}>
-              {isRestored && <p className="snake-game__restored" data-testid="snake-restored">💾 Saved game restored</p>}
-              <h2>Paused</h2>
-              {isRestored && <p className="snake-game__hint">Length {gameStateRef.current.snake.length} · Score {score}</p>}
-              <button type="button" className="snake-game__primary" onClick={() => updateGame(startGame)} data-testid="snake-resume">▶ Resume</button>
-              <button type="button" className="snake-game__secondary" onClick={restart} data-testid="snake-new-game">↻ New game</button>
-              <p className="snake-game__hint">Press Space to resume</p>
-            </div>
-          )}
-          {status === 'over' && (
-            <div className="snake-game__overlay snake-game__overlay--over" data-testid="snake-over">
-              <h2>{finalState.hasWon ? 'You win!' : 'Game Over'}</h2>
-              <dl className="snake-game__stats" data-testid="snake-over-stats">
-                <div><dt>Length</dt><dd>{finalState.snake.length}</dd></div>
-                <div><dt>Speed</dt><dd>{formatMultiplier(currentMultiplier)}<small>{describeSpeedSetting(finalState.speed)}</small></dd></div>
-                <div><dt>Score</dt><dd>{score}</dd></div>
-              </dl>
-              {isNewBestScore && score > 0
-                ? <p className="snake-game__new-best">🏆 New high score!</p>
-                : <p className="snake-game__best-line">Best {bestScore}{bestDetails ? ` · ${bestDetails.speedLabel}` : ''}</p>}
-              <SpeedPicker speed={speedSetting} onChange={chooseSpeed} />
-              <button type="button" className="snake-game__primary" onClick={restart} data-testid="snake-restart">↻ Restart</button>
-              <p className="snake-game__hint">Press Space to play again</p>
-            </div>
-          )}
+            {status === 'ready' && (
+              <div className="snake-game__overlay" data-testid="snake-start">
+                <div className="snake-game__overlay-glyph" aria-hidden="true">🐍🍎</div>
+                <h2>Snake</h2>
+                <p className="snake-game__intro">Eat apples and grow longer. The edges wrap around, so just don’t bite yourself.</p>
+                <SpeedPicker speed={speedSetting} onChange={chooseSpeed} />
+                <p className="snake-game__scoring">Each apple: <b>10 × speed × length bonus</b></p>
+                <button type="button" className="snake-game__primary" onClick={() => updateGame(startGame)} data-testid="snake-start-button">▶ Start</button>
+                <p className="snake-game__hint">Arrow keys / WASD or swipe · Q / E to turn anticlockwise / clockwise · Space to pause · M to mute</p>
+              </div>
+            )}
+            {status === 'paused' && (
+              <div className="snake-game__overlay" data-testid="snake-paused" data-restored={isRestored ? 'true' : 'false'}>
+                {isRestored && <p className="snake-game__restored" data-testid="snake-restored">💾 Saved game restored</p>}
+                <h2>Paused</h2>
+                {isRestored && <p className="snake-game__hint">Length {gameStateRef.current.snake.length} · Score {score}</p>}
+                <button type="button" className="snake-game__primary" onClick={() => updateGame(startGame)} data-testid="snake-resume">▶ Resume</button>
+                <button type="button" className="snake-game__secondary" onClick={restart} data-testid="snake-new-game">↻ New game</button>
+                <p className="snake-game__hint">Press Space to resume</p>
+              </div>
+            )}
+            {status === 'over' && (
+              <div className="snake-game__overlay snake-game__overlay--over" data-testid="snake-over">
+                <h2>{finalState.hasWon ? 'You win!' : 'Game Over'}</h2>
+                <dl className="snake-game__stats" data-testid="snake-over-stats">
+                  <div><dt>Length</dt><dd>{finalState.snake.length}</dd></div>
+                  <div><dt>Speed</dt><dd>{formatMultiplier(currentMultiplier)}<small>{describeSpeedSetting(finalState.speed)}</small></dd></div>
+                  <div><dt>Score</dt><dd>{score}</dd></div>
+                </dl>
+                {isNewBestScore && score > 0
+                  ? <p className="snake-game__new-best">🏆 New high score!</p>
+                  : <p className="snake-game__best-line">Best {bestScore}{bestDetails ? ` · ${bestDetails.speedLabel}` : ''}</p>}
+                <SpeedPicker speed={speedSetting} onChange={chooseSpeed} />
+                <button type="button" className="snake-game__primary" onClick={restart} data-testid="snake-restart">↻ Restart</button>
+                <p className="snake-game__hint">Press Space to play again</p>
+              </div>
+            )}
+          </div>
         </div>
+
 
         <div className="snake-game__dpad" aria-label="Direction buttons">
           <button type="button" className="snake-game__dpad-up" onPointerDown={pressDirectionButton('up')} aria-label="Up">▲</button>
@@ -427,7 +463,7 @@ export default function Snake() {
           <button type="button" className="snake-game__dpad-right" onPointerDown={pressDirectionButton('right')} aria-label="Right">▶</button>
           <button type="button" className="snake-game__dpad-down" onPointerDown={pressDirectionButton('down')} aria-label="Down">▼</button>
         </div>
-        <p className="snake-game__help">Arrow keys or <b>WASD</b> to steer · <b>Space</b> to pause · <b>M</b> to mute · swipe on mobile</p>
+        <p className="snake-game__help">Arrow keys or <b>WASD</b> to steer · <b>Q</b> / <b>E</b> to turn anticlockwise / clockwise · <b>Space</b> to pause · <b>M</b> to mute · swipe on mobile</p>
       </div>
     </div>
   );

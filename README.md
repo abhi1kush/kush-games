@@ -87,7 +87,7 @@ lengthMultiplier = 1 + (length − 3) / 20              (length 3 → 1.0, 13 �
 
 The speed and length are taken just before the apple is eaten. Examples: 150 ms at length 3 → **10**; 110 ms at length 3 → **14**; 80 ms at length 3 → **19**; 60 ms at length 3 → **25**; 120 ms at length 13 → **19**; 60 ms at length 23 → **50**. The header shows the current speed multiplier (e.g. `x1.4`), and each apple shows a floating `+N`. There is one shared best score; the Game Over screen shows the length, speed and score, plus the mode the best score was set in.
 
-Controls: arrow keys / WASD to steer, Space (or P) to pause and resume, M to mute, Space or Enter to restart. On phones, swipe anywhere on the game or use the on-screen D-pad. The game pauses on its own when the tab is hidden.
+Controls: arrow keys / WASD to steer, **Q** to turn anticlockwise and **E** to turn clockwise (90° relative to where the snake is heading, using the same queued-turn rules; `turnRelative` in `game.ts`), Space (or P) to pause and resume, M to mute, Space or Enter to restart. On phones, swipe anywhere on the game or use the on-screen D-pad. The ↺ Anticlockwise and ↻ Clockwise buttons sit either side of the board on desktop and beside the D-pad (landscape) or below it (portrait) on phones. `e2e/snake-turns.mjs` checks the turn keys and buttons. The game pauses on its own when the tab is hidden.
 
 Measure rendering cost with `node e2e/perf-snake.mjs [url]`: it plays for 5 s and reports React commits, DOM mutations and main-thread time.
 

@@ -160,6 +160,29 @@ export function changeDirection(state: SnakeState, requestedDirection: Direction
   return { ...state, directionQueue: [...state.directionQueue, requestedDirection] };
 }
 
+export type RelativeTurn = 'clockwise' | 'anticlockwise';
+
+/** Direction after turning 90° clockwise (right) from each heading. */
+const CLOCKWISE_FROM: Record<Direction, Direction> = { up: 'right', right: 'down', down: 'left', left: 'up' };
+/** Direction after turning 90° anticlockwise (left) from each heading. */
+const ANTICLOCKWISE_FROM: Record<Direction, Direction> = { up: 'left', left: 'down', down: 'right', right: 'up' };
+
+/** The direction the snake turns to after a 90° relative turn from `direction`. */
+export function rotateDirection(direction: Direction, turn: RelativeTurn): Direction {
+  return turn === 'clockwise' ? CLOCKWISE_FROM[direction] : ANTICLOCKWISE_FROM[direction];
+}
+
+/**
+ * Turn 90° clockwise or anticlockwise relative to the direction the snake will move next:
+ * the last queued turn, or the current direction when nothing is queued. The result goes
+ * through `changeDirection`, so the queue rules still apply (at most 3 queued turns).
+ * A 90° turn can never be a 180° reverse, so quick presses make a U-turn or a full circle.
+ */
+export function turnRelative(state: SnakeState, turn: RelativeTurn): SnakeState {
+  const nextDirection = state.directionQueue[state.directionQueue.length - 1] ?? state.direction;
+  return changeDirection(state, rotateDirection(nextDirection, turn));
+}
+
 /** Change the speed setting; only allowed before the game starts or after it ends. */
 export function setSpeed(state: SnakeState, speed: SpeedSetting): SnakeState {
   if (state.status === 'running' || state.status === 'paused') return state;
