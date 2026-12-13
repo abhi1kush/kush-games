@@ -380,6 +380,18 @@ export const games: GameDefinition[] = [
     releaseYear: 2026,
     component: lazy(() => import('./fruitmerge/FruitMerge')),
   },
+  {
+    id: 'rubiks-cube',
+    title: 'Rubik’s Cube',
+    tagline: 'Twist a 3D cube — or photograph yours and get the solution.',
+    description: 'A 3D 3×3 cube you can twist and spin. Drag a sticker to turn its layer, drag around the cube to look at it from any side, or use the move buttons (U, D, L, R, F, B and the M, E, S middle slices) and the keyboard. Scramble it, then race the clock: the moves and time are counted, Undo takes a move back, and your best time is saved. A refresh brings your cube back where you left it. Solve my cube helps with a real cube: photograph its six faces with your phone camera (or upload photos), check the colours it read and fix any by tapping them, and it works out a short solution (usually 22 moves or fewer, using Herbert Kociemba’s two-phase method) and shows it on the 3D cube, one move at a time, with an arrow and a plain-English hint for each turn. You can also type in the colours on an unfolded cube without the camera. Impossible colour combinations are caught and explained.',
+    categories: ['Puzzle'],
+    status: 'playable',
+    artwork: { gradientFrom: '#fdf9f4', gradientTo: '#d9cfe8', accentColor: '#8e7cc8', glyph: '🧊' },
+    controls: 'Drag a sticker to turn its layer, drag the background to look around; U D L R F B keys turn a face clockwise (Shift + key anticlockwise); Ctrl+Z or Backspace undo; M mute; in a solution ← / → step and Space play',
+    releaseYear: 2026,
+    component: lazy(() => import('./rubikscube/RubiksCube')),
+  },
 ];
 
 /** Genre filter chips on the home page, in this order (only genres that have a playable game are shown). */
