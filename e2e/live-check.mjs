@@ -185,7 +185,7 @@ async function waitForBoardChange(page, before) {
   check(sectionTitles.length === 2 && /^Most liked/.test(sectionTitles[0]) && /^All games/.test(sectionTitles[1]) && await page.locator('[data-testid=row-coming-soon]').count() === 0
     && !(await page.locator('.nav__links').innerText()).includes('Coming Soon'), `desktop: Most liked then All games; no Coming Soon section or nav link (${sectionTitles.join(' | ')})`);
   const playableCount = await page.locator('[data-testid=row-play-now] .card').count();
-  check(playableCount === 15 && await page.locator('.home .card').count() === playableCount + 7 && await page.locator('.game-art__soon, .game-art--soon').count() === 0,
+  check(playableCount === 33 && await page.locator('.home .card').count() === playableCount + 8 && await page.locator('.game-art__soon, .game-art--soon').count() === 0,
     `desktop: all ${playableCount} games appear once, none dimmed as Coming Soon`);
   const desktopLayout = await hubLayout(page);
   check(!desktopLayout.hasRowArrows && desktopLayout.scrollers.length === 0 && desktopLayout.pageFits,
@@ -420,7 +420,9 @@ async function waitForBoardChange(page, before) {
   await page.goto(siteUrl, { waitUntil: 'networkidle' });
   await page.waitForSelector('[data-testid=hero]');
   const mobileLayout = await hubLayout(page);
-  check(await page.locator('.home-section').count() === 1 && !mobileLayout.hasRowArrows, 'mobile: one All games grid renders, no scroll rows');
+  const mobileSections = await page.locator('.home-section__title').allInnerTexts();
+  check(mobileSections.length === 2 && /^Most liked/.test(mobileSections[0]) && /^All games/.test(mobileSections[1]) && !mobileLayout.hasRowArrows,
+    `mobile: Most liked then All games grids render, no scroll rows (${mobileSections.join(' | ')})`);
   check(mobileLayout.scrollers.length === 0 && mobileLayout.outside.length === 0,
     `mobile: all ${mobileLayout.cardCount} cards fit the 375px width, nothing scrolls sideways (${[...mobileLayout.scrollers, ...mobileLayout.outside].join(', ') || 'ok'})`);
   check(mobileLayout.columns === 2, `mobile: grid shows ${mobileLayout.columns} columns`);

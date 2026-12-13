@@ -31,6 +31,7 @@ import thumbMetroDash from './metro-dash.svg';
 import thumbLittlePainter from './little-painter.svg';
 import thumbFruitMerge from './fruit-merge.svg';
 import thumbRubiksCube from './rubiks-cube.svg';
+import thumbMapTap from './map-tap.svg';
 
 export const THUMBNAILS: Record<string, string> = {
   'power-of-2': thumbPowerOf2,
@@ -64,5 +65,6 @@ export const THUMBNAILS: Record<string, string> = {
   'metro-dash': thumbMetroDash,
   'fruit-merge': thumbFruitMerge,
   'rubiks-cube': thumbRubiksCube,
+  'map-tap': thumbMapTap,
   'little-painter': thumbLittlePainter,
 };

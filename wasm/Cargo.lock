@@ -113,6 +113,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "map_tap"
+version = "0.1.0"
+dependencies = [
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "metro_dash"
 version = "0.1.0"
 dependencies = [

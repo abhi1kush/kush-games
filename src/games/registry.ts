@@ -392,6 +392,18 @@ export const games: GameDefinition[] = [
     releaseYear: 2026,
     component: lazy(() => import('./rubikscube/RubiksCube')),
   },
+  {
+    id: 'map-tap',
+    title: 'Map Tap',
+    tagline: 'Hear a place. Find it on the map. Tap!',
+    description: 'A geography game: Map Tap names a place and you tap it on the map. Three tabs: World (countries, capitals, famous cities, wonders of the world and places of great historical events, with a region filter for Africa, Asia, Europe, the Americas or Oceania), India (states and union territories, their capitals, cities, mountains and volcanoes, rivers, seas and lakes, monuments and historic places, on the official map of India) and Nature (mountains, volcanoes, rivers, and oceans and seas on a soft physical map). Pinch or scroll to zoom and drag to move; tiny places get a dot to tap. A right answer turns green; a wrong one shows what you tapped and how many km away the answer is. Rounds of 10, Easy or Hard, with speed and streak bonuses, points for near misses, a summary of what you missed, and your best scores saved. Map data from Natural Earth (public domain) and DataMeet (CC BY 4.0); the hit tests and scoring run in Rust compiled to WebAssembly.',
+    categories: ['Puzzle', 'Kids'],
+    status: 'playable',
+    artwork: { gradientFrom: '#e3f0f5', gradientTo: '#f4ecda', accentColor: '#6f9fbf', glyph: '🗺️' },
+    controls: 'Click or tap the place named at the top; scroll, pinch or +/− to zoom; drag or arrow keys to move; 0 whole map; Enter next; P pause; M mute',
+    releaseYear: 2026,
+    component: lazy(() => import('./maptap/MapTap')),
+  },
 ];
 
 /** Genre filter chips on the home page, in this order (only genres that have a playable game are shown). */
