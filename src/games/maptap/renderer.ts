@@ -10,6 +10,8 @@ export interface Reveal {
   targetShape: number;
   /** a point answer (peaks, wonders, capitals …) in map units, with its tolerance radius in map units */
   targetPoint?: [number, number];
+  /** where the answer's name is written (the point, the area's label spot or the middle of a river) */
+  labelAnchor?: [number, number];
   toleranceUnits?: number;
   /** the land shape the player tapped when it was wrong (shown in soft red) */
   wrongShape: number;
@@ -170,7 +172,7 @@ export function createMapRenderer(canvas: HTMLCanvasElement) {
 
       // labels, in screen space
       context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-      const anchor = reveal.targetPoint ?? (target?.label ?? target?.marker) ?? (target?.lines ? [target.lines[0][0], target.lines[0][1]] as [number, number] : reveal.tap);
+      const anchor = reveal.labelAnchor ?? reveal.targetPoint ?? (target?.label ?? target?.marker) ?? (target?.lines ? [target.lines[0][0], target.lines[0][1]] as [number, number] : reveal.tap);
       const [labelX, labelY] = toScreen(view, anchor[0], anchor[1]);
       labelText(reveal.targetLabel, labelX, labelY - 12, PALETTE.correctLine, state.cssWidth, state.cssHeight);
       if (reveal.tapLabel) {

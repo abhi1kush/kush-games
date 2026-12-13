@@ -16,6 +16,9 @@
   font-weight: 700; cursor: pointer; }
 .map-tap__button:hover:not(:disabled) { background: #f3eadb; }
 .map-tap__button:disabled { opacity: 0.45; cursor: default; }
+.map-tap__summary .online-button { padding: 6px 12px; border-radius: 9px; border: 1px solid rgba(190, 172, 148, 0.8); background: #fbf6ec; color: #5a4b40;
+  font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+.map-tap__summary .online-button:hover { background: #f3eadb; }
 .map-tap__button--primary { background: #8fbf9c; border-color: #79ad88; color: #fff; }
 .map-tap__button--primary:hover:not(:disabled) { background: #7fb38d; }
 .map-tap .map-tap__mute { border-color: rgba(190, 172, 148, 0.8); background: #fbf6ec; color: #5a4b40; }

@@ -285,16 +285,19 @@ export default function MapTapScreen() {
     // the reveal: the answer in green (and what was tapped in soft red when it was a different place)
     const targetPoint = prompt.point;
     const kmPerUnit = (() => { const [a, b] = tab.engine.unproject(mapX, mapY); const [c, d] = tab.engine.unproject(mapX + 100, mapY); return MapTap.haversine_km(a, b, c, d) / 100; })();
+    const targetInfo = tab.model.shapes[prompt.shape];
+    const riverMiddle = targetInfo?.lines ? targetInfo.lines[Math.floor(targetInfo.lines.length / 2)] : undefined;
+    const anchor: [number, number] = targetPoint ?? targetInfo?.label ?? targetInfo?.marker
+      ?? (riverMiddle ? [riverMiddle[0], riverMiddle[1]] : insidePoint(tab.engine, tab.model, prompt.shape));
     revealRef.current = {
-      targetShape: prompt.shape, targetPoint, toleranceUnits: prompt.kind === 'point' && kmPerUnit > 0 ? toleranceKm / kmPerUnit : undefined,
+      targetShape: prompt.shape, targetPoint, labelAnchor: anchor, toleranceUnits: prompt.kind === 'point' && kmPerUnit > 0 ? toleranceKm / kmPerUnit : undefined,
       wrongShape: !correct && prompt.kind === 'land' && tapped !== prompt.shape ? tapped : -1, tap: [mapX, mapY], correct,
       targetLabel: prompt.kind === 'land' && prompt.point ? `${prompt.title} · ${tab.model.shapes[prompt.shape].name}` : prompt.title,
       tapLabel: !correct && prompt.kind === 'land' ? (tappedName ? `You tapped ${tappedName}` : 'Sea') : undefined, age: 0,
     };
     revealStartedRef.current = performance.now();
     const bounds = limits();
-    const anchor = targetPoint ?? tab.model.shapes[prompt.shape]?.label ?? tab.model.shapes[prompt.shape]?.marker ?? insidePoint(tab.engine, tab.model, prompt.shape);
-    if (bounds && anchor) viewRef.current = ensureVisible(viewRef.current, anchor[0], anchor[1], bounds);
+    if (bounds) viewRef.current = ensureVisible(viewRef.current, anchor[0], anchor[1], bounds);
     setFeedback({ correct, points, distanceKm, toleranceKm, tappedName, prompt });
     setPhase('reveal');
     phaseRef.current = 'reveal';
