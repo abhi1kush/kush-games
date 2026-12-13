@@ -9,7 +9,7 @@ import { Scoring } from './engine';
 import { INDIA_CAPITALS, INDIA_CITIES, INDIA_HISTORY, INDIA_LAKES, INDIA_MONUMENTS, INDIA_PEAKS, INDIA_RANGE_NAMES, INDIA_RIVER_NAMES, INDIA_STATES, INDIA_WATER_NAMES } from './indiaPlaces';
 import type { IndiaMap, WorldMap, WorldNature } from './mapData';
 import { WORLD_MOUNTAINS, WORLD_RIVER_NAMES, WORLD_VOLCANOES, WORLD_WATER_NAMES } from './naturePlaces';
-import { buildTabModel, CATEGORIES, categoryMask, insidePoint, MIXED, type TabId, type TabModel } from './prompts';
+import { buildTabModel, CATEGORIES, categoryMask, defaultCategory, GEOGRAPHY, hasGeographyMode, insidePoint, MIXED, parseSettings, type TabId, type TabModel } from './prompts';
 import { bestScoreKey, parseBestScores, parseMapTapSave } from './save';
 import { clampView, ensureVisible, fitView, panBy, toMap, toScreen, viewOfBox, zoomAt } from './viewport';
 import { ALL_REGIONS, type PointPlace, QUIZ_COUNTRIES, Region, WORLD_CAPITALS, WORLD_CITIES, WORLD_HISTORY, WORLD_WONDERS } from './worldPlaces';
@@ -232,6 +232,44 @@ describe('Map Tap rounds', () => {
     const oceania = round('world', 3, Region.oceania, 'countries', false);
     expect(oceania).toHaveLength(10);
     expect(oceania.filter(prompt => prompt.tier === 1).length).toBe(Object.values(QUIZ_COUNTRIES).filter(([, regions, tier]) => regions & Region.oceania && tier === 1).length);
+  });
+
+  it('Mixed includes everything (history too); Geography is every category except History; History is its own mode', () => {
+    const idsIn = (tab: TabId, category: string, hard = true) => new Set(Array.from({ length: 80 }, (_, seed) => round(tab, seed + 1, tab === 'world' ? ALL_REGIONS : 1, category, hard)).flat().map(prompt => prompt.categoryId));
+    expect(idsIn('world', MIXED)).toEqual(new Set(['countries', 'capitals', 'cities', 'wonders', 'history']));
+    expect(idsIn('india', MIXED)).toEqual(new Set(CATEGORIES.india.map(category => category.id)));
+    expect(idsIn('world', GEOGRAPHY)).toEqual(new Set(['countries', 'capitals', 'cities', 'wonders']));
+    expect(idsIn('india', GEOGRAPHY)).toEqual(new Set(['states', 'capitals', 'cities', 'mountains', 'rivers', 'waters', 'monuments']));
+    expect(categoryMask('world', MIXED)).toBe(0b11111);
+    expect(categoryMask('world', GEOGRAPHY)).toBe(0b01111);
+    expect(categoryMask('india', GEOGRAPHY) & categoryMask('india', 'history')).toBe(0);
+    expect(categoryMask('india', GEOGRAPHY) | categoryMask('india', 'history')).toBe(categoryMask('india', MIXED));
+    // Nature is unchanged: no Geography mode, Mixed is every category
+    expect(hasGeographyMode('nature')).toBe(false);
+    expect(idsIn('nature', MIXED)).toEqual(new Set(CATEGORIES.nature.map(category => category.id)));
+    for (const tab of ['world', 'india'] as TabId[]) for (const seed of [1, 2, 3]) {
+      const events = round(tab, seed, tab === 'world' ? ALL_REGIONS : 1, 'history', false);
+      expect(events).toHaveLength(10);
+      for (const event of events) { expect(event.categoryId).toBe('history'); expect(event.subtitle).toMatch(/\d{3,4}/); }
+    }
+  });
+
+  it('a fresh load opens on Geography (World and India) and never on History', () => {
+    for (const fresh of [undefined, null, {}, 'junk', { tab: 'mars' }, { category: 'nope' }]) {
+      const settings = parseSettings(fresh);
+      expect(settings).toEqual({ tab: 'world', category: GEOGRAPHY, region: 'world', hard: false });
+      for (let seed = 1; seed <= 40; seed++) for (const prompt of round(settings.tab, seed, ALL_REGIONS, settings.category, settings.hard)) expect(prompt.categoryId).not.toBe('history');
+    }
+    expect(defaultCategory('world')).toBe(GEOGRAPHY);
+    expect(defaultCategory('india')).toBe(GEOGRAPHY);
+    expect(defaultCategory('nature')).toBe(MIXED);
+    expect(parseSettings({ tab: 'india' }).category).toBe(GEOGRAPHY);
+    expect(parseSettings({ tab: 'nature' }).category).toBe(MIXED);
+    expect(parseSettings({ tab: 'nature', category: GEOGRAPHY }).category).toBe(MIXED);
+    // saved choices survive, including Mixed and History
+    expect(parseSettings({ tab: 'india', category: 'history', region: 'asia', hard: true })).toEqual({ tab: 'india', category: 'history', region: 'asia', hard: true });
+    expect(parseSettings({ tab: 'world', category: MIXED }).category).toBe(MIXED);
+    expect(parseSettings({ tab: 'world', category: 'wonders' }).category).toBe('wonders');
   });
 
   it('all 36 states and UTs can come up, and a capital never shares a round with its own state', () => {

@@ -3,8 +3,9 @@ import { readStoredJson, saveStoredJson } from '../random';
 import { MuteButton, useSharedMute } from '../sharedSound';
 import { ShareGameButton } from '../ShareGameButton';
 import { loadMapTapEngine, MapTap, Layer } from './engine';
-import { loadIndiaMap, loadWorldMap, loadWorldNature } from './mapData';
-import { buildTabModel, CATEGORIES, categoryMask, insidePoint, MIXED, PHYSICAL_CATEGORIES, type PromptView, ROUND_LENGTH, TABS, type TabId, type TabModel, TOLERANCES } from './prompts';
+import type { GlobeController, GlobeReveal, LonLat } from './globe';
+import { loadIndiaMap, loadWorldMap, loadWorldNature, type WorldMap } from './mapData';
+import { buildTabModel, CATEGORIES, categoryMask, type MapTapSettings, parseSettings, defaultCategory, GEOGRAPHY, hasGeographyMode, insidePoint, MIXED, PHYSICAL_CATEGORIES, type PromptView, ROUND_LENGTH, TABS, type TabId, type TabModel, TOLERANCES } from './prompts';
 import { createMapRenderer, type MapRenderer, type Reveal } from './renderer';
 import { BEST_SCORES_STORAGE_KEY, bestScoreKey, createMapTapSaveSlot, parseBestScores } from './save';
 import { playMapSound, primeAudio } from './sounds';
@@ -26,17 +27,11 @@ const TAP_MILLISECONDS = 650;
 const REVEAL_MILLISECONDS = { correct: 1500, miss: 3400 } as const;
 const isCoarsePointer = () => typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches;
 
-interface Settings { tab: TabId; category: string; region: string; hard: boolean }
-const DEFAULT_SETTINGS: Settings = { tab: 'world', category: MIXED, region: 'world', hard: false };
-function readSettings(): Settings {
-  const stored = readStoredJson<Partial<Settings>>(SETTINGS_STORAGE_KEY, {});
-  const tab = TABS.some(entry => entry.id === stored.tab) ? stored.tab! : DEFAULT_SETTINGS.tab;
-  const category = stored.category === MIXED || CATEGORIES[tab].some(entry => entry.id === stored.category) ? stored.category! : MIXED;
-  const region = REGION_CHOICES.some(entry => entry.id === stored.region) ? stored.region! : 'world';
-  return { tab, category, region, hard: stored.hard === true };
-}
+type Settings = MapTapSettings;
+const readSettings = (): Settings => parseSettings(readStoredJson<unknown>(SETTINGS_STORAGE_KEY, {}));
 
-interface LoadedTab { engine: MapTap; model: TabModel }
+/** `globe` is set on the World tab only: it turns the same data into a spinning globe (see globe.ts, loaded with that tab). */
+interface LoadedTab { engine: MapTap; model: TabModel; world?: WorldMap; globe?: GlobeController }
 const tabLoads = new Map<TabId, Promise<LoadedTab>>();
 function loadTab(tab: TabId): Promise<LoadedTab> {
   let load = tabLoads.get(tab);
@@ -46,7 +41,10 @@ function loadTab(tab: TabId): Promise<LoadedTab> {
         : tab === 'nature' ? { world: await loadWorldMap(), nature: await loadWorldNature() }
         : { world: await loadWorldMap() };
       const engine = new MapTap(tab === 'india');
-      return { engine, model: buildTabModel(tab, sources, engine) };
+      const model = buildTabModel(tab, sources, engine);
+      if (tab !== 'world') return { engine, model };
+      const { createGlobeController } = await import('./globe');
+      return { engine, model, world: sources.world, globe: createGlobeController(sources.world!, model, engine) };
     });
     load.catch(() => tabLoads.delete(tab));
     tabLoads.set(tab, load);
@@ -89,6 +87,7 @@ export default function MapTapScreen() {
   const viewRef = useRef<Viewport>({ scale: 1, left: 0, top: 0 });
   const sizeRef = useRef({ width: 0, height: 0, pixelRatio: 1 });
   const revealRef = useRef<Reveal | null>(null);
+  const globeRevealRef = useRef<GlobeReveal | null>(null);
   const revealStartedRef = useRef(0);
   const frameRef = useRef(0);
   /** time spent on the current prompt: seconds banked before the last pause + when the clock last started */
@@ -135,6 +134,10 @@ export default function MapTapScreen() {
   const draw = useCallback(() => {
     const tab = loadedRef.current, renderer = rendererRef.current;
     if (!tab || !renderer || sizeRef.current.width < 10) return;
+    if (tab.globe) {
+      tab.globe.draw(globeRevealRef.current ? { ...globeRevealRef.current, age: (performance.now() - revealStartedRef.current) / 1000 } : null);
+      return;
+    }
     const view = viewRef.current;
     const markerRadiusUnits = TOLERANCES[tab.model.tab].markerPx / view.scale;
     const activeMarkers: number[] = [];
@@ -152,16 +155,21 @@ export default function MapTapScreen() {
       frameRef.current = 0;
       draw();
       // the answer gently pulses for a few seconds
-      if (revealRef.current && performance.now() - revealStartedRef.current < 2600) requestDraw();
+      if ((revealRef.current || globeRevealRef.current) && performance.now() - revealStartedRef.current < 2600) requestDraw();
     });
   }, [draw]);
 
   const setView = useCallback((view: Viewport) => { viewRef.current = view; requestDraw(); }, [requestDraw]);
 
   /** The starting view for the current settings: the chosen region on the world map, else the whole map. */
-  const homeView = useCallback(() => {
+  const homeView = useCallback((animate = false) => {
     const tab = loadedRef.current, bounds = limits();
     if (!tab || !bounds) return;
+    if (tab.globe) {
+      const home = tab.globe.home(regionMaskOf('world', settingsRef.current.region));
+      if (animate === true) tab.globe.animateTo(home, 700); else tab.globe.setView(home);
+      return;
+    }
     const regionMask = regionMaskOf(tab.model.tab, settingsRef.current.region);
     const regionBox = tab.model.tab === 'world' && regionMask !== ALL_REGIONS ? tab.model.regionBounds.get(regionMask) : undefined;
     setView(regionBox ? viewOfBox(regionBox, bounds, 0.18) : fitView(bounds));
@@ -171,7 +179,7 @@ export default function MapTapScreen() {
     const canvas = canvasRef.current!, stage = stageRef.current!;
     const renderer = createMapRenderer(canvas);
     rendererRef.current = renderer;
-    if (loadedRef.current) renderer.setModel(loadedRef.current.model);
+    if (loadedRef.current && !loadedRef.current.globe) renderer.setModel(loadedRef.current.model);
     const resize = () => {
       const box = stage.getBoundingClientRect();
       if (box.width < 10 || box.height < 10) return;
@@ -179,6 +187,7 @@ export default function MapTapScreen() {
       const hadSize = sizeRef.current.width > 0;
       sizeRef.current = { width: box.width, height: box.height, pixelRatio };
       renderer.resize(box.width, box.height, pixelRatio);
+      loadedRef.current?.globe?.resize(box.width, box.height, pixelRatio);
       const bounds = limits();
       if (bounds) viewRef.current = hadSize ? clampView(viewRef.current, bounds) : fitView(bounds);
       draw();
@@ -186,14 +195,17 @@ export default function MapTapScreen() {
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(stage);
-    return () => { observer.disconnect(); cancelAnimationFrame(frameRef.current); frameRef.current = 0; };
+    return () => { observer.disconnect(); cancelAnimationFrame(frameRef.current); frameRef.current = 0; loadedRef.current?.globe?.dispose(); };
   }, [draw, limits]);
 
   useEffect(() => {
     if (!loaded) return;
-    rendererRef.current?.setModel(loaded.model);
+    if (loaded.globe) {
+      loaded.globe.attach(canvasRef.current!, requestDraw);
+      loaded.globe.resize(sizeRef.current.width, sizeRef.current.height, sizeRef.current.pixelRatio);
+    } else rendererRef.current?.setModel(loaded.model);
     homeView();
-  }, [loaded, homeView]);
+  }, [loaded, homeView, requestDraw]);
 
   // ---------- Round flow ----------
   const recordBest = useCallback((score: number) => {
@@ -235,6 +247,7 @@ export default function MapTapScreen() {
     if (length === 0) return;
     saveStoredJson(SETTINGS_STORAGE_KEY, settingsRef.current);
     revealRef.current = null;
+    globeRevealRef.current = null;
     setFeedback(null);
     setWasRestored(false);
     setIsPaused(false);
@@ -243,7 +256,7 @@ export default function MapTapScreen() {
     setPhase('question');
     phaseRef.current = 'question';
     syncRound();
-    homeView();
+    homeView(true);
     saveProgress();
   }, [homeView, saveProgress, syncRound]);
 
@@ -252,6 +265,7 @@ export default function MapTapScreen() {
     if (!tab || phaseRef.current !== 'reveal') return;
     window.clearTimeout(advanceTimerRef.current);
     revealRef.current = null;
+    globeRevealRef.current = null;
     setFeedback(null);
     if (tab.engine.is_finished()) {
       setIsNewBest(recordBest(tab.engine.score()) && tab.engine.score() > 0);
@@ -263,17 +277,18 @@ export default function MapTapScreen() {
       setPhase('question');
       phaseRef.current = 'question';
       clockRef.current = { banked: 0, since: performance.now() };
+      if (tab.globe) homeView(true);
     }
     requestDraw();
-  }, [isMutedRef, recordBest, requestDraw, saveSlot]);
+  }, [homeView, isMutedRef, recordBest, requestDraw, saveSlot]);
 
-  const answerAt = useCallback((mapX: number, mapY: number) => {
+  const answerAt = useCallback((mapX: number, mapY: number, globeTap?: { lonLat: LonLat; unitsPerPx: number }) => {
     const tab = loadedRef.current;
     if (!tab || phaseRef.current !== 'question' || isPausedRef.current) return;
     const prompt = currentPrompt();
     if (!prompt) return;
     const seconds = clockRef.current.banked + (performance.now() - clockRef.current.since) / 1000;
-    const unitsPerPx = 1 / viewRef.current.scale;
+    const unitsPerPx = globeTap ? globeTap.unitsPerPx : 1 / viewRef.current.scale;
     const points = tab.engine.answer(mapX, mapY, seconds, unitsPerPx);
     if (points < 0) return;
     const slot = tab.engine.answered() - 1;
@@ -289,15 +304,27 @@ export default function MapTapScreen() {
     const riverMiddle = targetInfo?.lines ? targetInfo.lines[Math.floor(targetInfo.lines.length / 2)] : undefined;
     const anchor: [number, number] = targetPoint ?? targetInfo?.label ?? targetInfo?.marker
       ?? (riverMiddle ? [riverMiddle[0], riverMiddle[1]] : insidePoint(tab.engine, tab.model, prompt.shape));
-    revealRef.current = {
-      targetShape: prompt.shape, targetPoint, labelAnchor: anchor, toleranceUnits: prompt.kind === 'point' && kmPerUnit > 0 ? toleranceKm / kmPerUnit : undefined,
-      wrongShape: !correct && prompt.kind === 'land' && tapped !== prompt.shape ? tapped : -1, tap: [mapX, mapY], correct,
-      targetLabel: prompt.kind === 'land' && prompt.point ? `${prompt.title} · ${tab.model.shapes[prompt.shape].name}` : prompt.title,
-      tapLabel: !correct && prompt.kind === 'land' ? (tappedName ? `You tapped ${tappedName}` : 'Sea') : undefined, age: 0,
-    };
+    const targetLabel = prompt.kind === 'land' && prompt.point ? `${prompt.title} · ${tab.model.shapes[prompt.shape].name}` : prompt.title;
+    const wrongShape = !correct && prompt.kind === 'land' && tapped !== prompt.shape ? tapped : -1;
+    const tapLabel = !correct && prompt.kind === 'land' ? (tappedName ? `You tapped ${tappedName}` : 'Sea') : undefined;
     revealStartedRef.current = performance.now();
-    const bounds = limits();
-    if (bounds) viewRef.current = ensureVisible(viewRef.current, anchor[0], anchor[1], bounds);
+    if (tab.globe && globeTap) {
+      // on the globe the reveal is in longitude / latitude, and the globe turns to show the answer and the tap
+      const globe = tab.globe;
+      const targetPlace = targetPoint ? globe.lonLatOfMap(targetPoint[0], targetPoint[1]) : undefined;
+      const labelPlace = globe.lonLatOfMap(anchor[0], anchor[1]);
+      revealRef.current = null;
+      globeRevealRef.current = { targetShape: prompt.shape, targetPoint: targetPlace, labelAnchor: labelPlace, toleranceKm: prompt.kind === 'point' ? toleranceKm : undefined,
+        wrongShape, tap: globeTap.lonLat, correct, targetLabel, tapLabel, age: 0 };
+      globe.animateTo(globe.revealView(targetPlace ?? labelPlace, globeTap.lonLat), 650);
+    } else {
+      revealRef.current = {
+        targetShape: prompt.shape, targetPoint, labelAnchor: anchor, toleranceUnits: prompt.kind === 'point' && kmPerUnit > 0 ? toleranceKm / kmPerUnit : undefined,
+        wrongShape, tap: [mapX, mapY], correct, targetLabel, tapLabel, age: 0,
+      };
+      const bounds = limits();
+      if (bounds) viewRef.current = ensureVisible(viewRef.current, anchor[0], anchor[1], bounds);
+    }
     setFeedback({ correct, points, distanceKm, toleranceKm, tappedName, prompt });
     setPhase('reveal');
     phaseRef.current = 'reveal';
@@ -342,6 +369,7 @@ export default function MapTapScreen() {
   const backToSetup = useCallback(() => {
     window.clearTimeout(advanceTimerRef.current);
     revealRef.current = null;
+    globeRevealRef.current = null;
     setFeedback(null);
     setIsPaused(false);
     setWasRestored(false);
@@ -355,9 +383,14 @@ export default function MapTapScreen() {
   const zoomBy = useCallback((factor: number, screenX?: number, screenY?: number) => {
     const bounds = limits();
     if (!bounds) return;
+    if (loadedRef.current?.globe) { loadedRef.current.globe.zoomBy(factor); return; }
     setView(zoomAt(viewRef.current, factor, screenX ?? bounds.viewWidth / 2, screenY ?? bounds.viewHeight / 2, bounds));
   }, [limits, setView]);
-  const pan = useCallback((dx: number, dy: number) => { const bounds = limits(); if (bounds) setView(panBy(viewRef.current, dx, dy, bounds)); }, [limits, setView]);
+  const pan = useCallback((dx: number, dy: number) => {
+    if (loadedRef.current?.globe) { loadedRef.current.globe.drag(dx, dy); return; }
+    const bounds = limits();
+    if (bounds) setView(panBy(viewRef.current, dx, dy, bounds));
+  }, [limits, setView]);
 
   const pointersRef = useRef(new Map<number, { x: number; y: number; startX: number; startY: number; startedAt: number }>());
   const gestureRef = useRef({ moved: false, pinched: false, pinchDistance: 0, pinchMidX: 0, pinchMidY: 0 });
@@ -389,7 +422,11 @@ export default function MapTapScreen() {
       const distance = Math.hypot(first.x - second.x, first.y - second.y);
       const midX = (first.x + second.x) / 2, midY = (first.y + second.y) / 2;
       const bounds = limits();
-      if (bounds && gesture.pinchDistance > 0) {
+      const globe = loadedRef.current?.globe;
+      if (globe && gesture.pinchDistance > 0) {
+        globe.zoomBy(distance / gesture.pinchDistance);
+        globe.drag(midX - gesture.pinchMidX, midY - gesture.pinchMidY);
+      } else if (bounds && gesture.pinchDistance > 0) {
         let view = zoomAt(viewRef.current, distance / gesture.pinchDistance, midX, midY, bounds);
         view = panBy(view, midX - gesture.pinchMidX, midY - gesture.pinchMidY, bounds);
         setView(view);
@@ -409,9 +446,16 @@ export default function MapTapScreen() {
     if (pointers.size === 0 && !gesture.moved && !gesture.pinched && performance.now() - pointer.startedAt < TAP_MILLISECONDS) {
       if (isPausedRef.current) { resume(); return; }
       if (phaseRef.current === 'reveal') { nextPrompt(); return; }
-      const [mapX, mapY] = toMap(viewRef.current, pointer.startX, pointer.startY);
-      playMapSound('tap', isMutedRef.current);
-      answerAt(mapX, mapY);
+      const globe = loadedRef.current?.globe;
+      if (globe) {
+        // only the front of the globe can be tapped: a tap in space is ignored
+        const tap = globe.resolveTap(pointer.startX, pointer.startY);
+        if (tap) { playMapSound('tap', isMutedRef.current); answerAt(tap.mapX, tap.mapY, tap); }
+      } else {
+        const [mapX, mapY] = toMap(viewRef.current, pointer.startX, pointer.startY);
+        playMapSound('tap', isMutedRef.current);
+        answerAt(mapX, mapY);
+      }
     }
     if (pointers.size === 1) {
       // after a pinch, the remaining finger pans from where it is now
@@ -460,6 +504,48 @@ export default function MapTapScreen() {
     return () => window.removeEventListener('keydown', handleDown);
   }, [homeView, nextPrompt, pan, resume, startRound, toggleMute, togglePause, zoomBy]);
 
+  // ---------- Test helpers: where to tap on the globe ----------
+  const globeAnswerPlace = useCallback((globe: GlobeController, tab: LoadedTab, prompt: PromptView): LonLat => {
+    if (prompt.kind === 'point') return globe.lonLatOfMap(prompt.point![0], prompt.point![1]);
+    const inside = insidePoint(tab.engine, tab.model, prompt.shape);
+    return globe.lonLatOfMap(inside[0], inside[1]);
+  }, []);
+  /** Like a player: turn the globe to the answer, and zoom in while a small neighbour's dot covers the spot. */
+  const globeAnswerPoint = useCallback((globe: GlobeController, tab: LoadedTab, prompt: PromptView) => {
+    const tolerance = TOLERANCES.world;
+    let place = globeAnswerPlace(globe, tab, prompt);
+    let zoom = 1;
+    for (let attempt = 0; attempt < 10; attempt++) {
+      if (prompt.kind === 'land' && globe.activeMarkers().includes(prompt.shape)) place = globe.markerLonLat(prompt.shape) ?? place;
+      globe.setView({ lon: place[0], lat: place[1], zoom });
+      const spot = globe.screenOf(place);
+      const tap = spot && globe.resolveTap(spot[0], spot[1]);
+      if (tap && (prompt.kind !== 'land' || tab.engine.pick(Layer.land, tap.mapX, tap.mapY, tolerance.markerPx * tap.unitsPerPx, tolerance.landEdgePx * tap.unitsPerPx) === prompt.shape)) break;
+      zoom *= 1.6;
+    }
+    draw();
+    const spot = globe.screenOf(place);
+    const box = stageRef.current!.getBoundingClientRect();
+    return spot ? [box.left + spot[0], box.top + spot[1]] : null;
+  }, [draw, globeAnswerPlace]);
+  /** The spot (on the front of the globe) farthest from the answer that is not the answer. */
+  const globeMissPoint = useCallback((globe: GlobeController, tab: LoadedTab, prompt: PromptView) => {
+    const tolerance = TOLERANCES.world;
+    const answer = globeAnswerPlace(globe, tab, prompt);
+    const box = stageRef.current!.getBoundingClientRect();
+    const radius = Math.min(box.width, box.height) * 0.46 * 0.5;
+    let best: { x: number; y: number; km: number } | null = null;
+    for (const [dx, dy] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7]]) {
+      const x = box.width / 2 + dx * radius, y = box.height / 2 + dy * radius;
+      const tap = globe.resolveTap(x, y);
+      if (!tap) continue;
+      if (prompt.kind === 'land' && tab.engine.pick(Layer.land, tap.mapX, tap.mapY, tolerance.markerPx * tap.unitsPerPx, tolerance.landEdgePx * tap.unitsPerPx) === prompt.shape) continue;
+      const km = MapTap.haversine_km(answer[0], answer[1], tap.lonLat[0], tap.lonLat[1]);
+      if (!best || km > best.km) best = { x, y, km };
+    }
+    return best ? [box.left + best.x, box.top + best.y] : null;
+  }, [globeAnswerPlace]);
+
   // ---------- Test hook for e2e/map-tap.mjs (only with ?mapTapTest in the URL) ----------
   useEffect(() => {
     if (!new URLSearchParams(window.location.search).has('mapTapTest')) return;
@@ -469,10 +555,16 @@ export default function MapTapScreen() {
       ready: () => loadedRef.current !== null && loadedRef.current.model.tab === settingsRef.current.tab,
       prompt: () => { const prompt = currentPrompt(); return prompt && { title: prompt.title, subtitle: prompt.subtitle, kind: prompt.kind, categoryId: prompt.categoryId, answer: prompt.answer }; },
       score: () => loadedRef.current?.engine.score() ?? 0,
+      /** The categories of the 10 places in the current round, in order (to check what Mixed, Geography and History ask). */
+      roundCategories: () => {
+        const tab = loadedRef.current;
+        return tab ? Array.from({ length: tab.engine.round_length() }, (_, slot) => tab.model.prompts[tab.engine.round_prompt(slot)].categoryId) : [];
+      },
       /** Where on screen (client px) to tap for the right answer, after making sure it is in view and big enough. */
       answerClientPoint: () => {
         const tab = loadedRef.current, prompt = currentPrompt(), bounds = limits();
         if (!tab || !prompt || !bounds) return null;
+        if (tab.globe) return globeAnswerPoint(tab.globe, tab, prompt);
         let point: [number, number];
         if (prompt.kind === 'point') point = prompt.point!;
         else if (prompt.kind === 'land' && tab.model.shapes[prompt.shape].marker && tab.engine.marker_active(prompt.shape, TOLERANCES[tab.model.tab].markerPx / viewRef.current.scale)) point = tab.model.shapes[prompt.shape].marker!;
@@ -495,18 +587,38 @@ export default function MapTapScreen() {
       missClientPoint: () => {
         const tab = loadedRef.current, prompt = currentPrompt();
         if (!tab || !prompt) return null;
+        if (tab.globe) return globeMissPoint(tab.globe, tab, prompt);
         const box = stageRef.current!.getBoundingClientRect();
         const answer = prompt.point ?? insidePoint(tab.engine, tab.model, prompt.shape);
         const [x] = toScreen(viewRef.current, answer[0], answer[1]);
         return [box.left + (x < box.width / 2 ? box.width * 0.85 : box.width * 0.15), box.top + box.height * 0.5];
       },
       zoom: (factor: number) => zoomBy(factor),
-      view: () => ({ ...viewRef.current }),
+      view: () => { const globe = loadedRef.current?.globe; return globe ? { scale: globe.view.zoom, left: globe.view.lon, top: globe.view.lat } : { ...viewRef.current }; },
+      /** The globe (World tab): where it points and how far it is zoomed, or null on the flat maps. */
+      globe: () => loadedRef.current?.globe ? { ...loadedRef.current.globe.view } : null,
+      globeLookAt: (lon: number, lat: number, zoom: number) => { loadedRef.current?.globe?.setView({ lon, lat, zoom }); },
+      /** Where a place is on screen (client px), or null when it is on the far side of the globe. */
+      globeScreenOf: (lon: number, lat: number) => {
+        const spot = loadedRef.current?.globe?.screenOf([lon, lat]), box = stageRef.current?.getBoundingClientRect();
+        return spot && box ? [box.left + spot[0], box.top + spot[1]] : null;
+      },
+      /** The place a tap at a screen point would be (null in space around the globe). */
+      globeProbe: (clientX: number, clientY: number) => {
+        const box = stageRef.current?.getBoundingClientRect(), tap = box && loadedRef.current?.globe?.resolveTap(clientX - box.left, clientY - box.top);
+        return tap ? { lon: tap.lonLat[0], lat: tap.lonLat[1] } : null;
+      },
+      /** Where the right answer is (lon/lat), for checking the far side. */
+      answerPlace: () => {
+        const tab = loadedRef.current, prompt = currentPrompt();
+        return tab?.globe && prompt ? globeAnswerPlace(tab.globe, tab, prompt) : null;
+      },
+      globeSize: () => { const box = stageRef.current?.getBoundingClientRect(); return box ? { left: box.left, top: box.top, width: box.width, height: box.height } : null; },
       home: () => homeView(),
       /** Frames the map on a lon/lat box (for screenshots of a chosen area). */
       lookAt: (west: number, north: number, east: number, south: number) => {
         const tab = loadedRef.current, bounds = limits();
-        if (!tab || !bounds) return false;
+        if (!tab || !bounds || tab.globe) return false;
         const [x1, y1] = Array.from(tab.engine.project(west, north));
         const [x2, y2] = Array.from(tab.engine.project(east, south));
         setView(viewOfBox([Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)], bounds, 0.05));
@@ -514,7 +626,7 @@ export default function MapTapScreen() {
       },
     };
     return () => { delete testWindow.__mapTapTest; };
-  }, [currentPrompt, draw, homeView, limits, setView, zoomBy]);
+  }, [currentPrompt, draw, globeAnswerPlace, globeAnswerPoint, globeMissPoint, homeView, limits, setView, zoomBy]);
 
   // ---------- Screen ----------
   const prompt = phase === 'question' || phase === 'reveal' ? currentPrompt() : null;
@@ -523,7 +635,7 @@ export default function MapTapScreen() {
   const best = bestScores[bestScoreKey(settings.tab, settings.category, settings.region, settings.hard)] ?? 0;
   const changeSettings = (change: Partial<Settings>) => setSettings(previous => {
     const next = { ...previous, ...change };
-    if (change.tab && change.tab !== previous.tab) next.category = MIXED;
+    if (change.tab && change.tab !== previous.tab) next.category = defaultCategory(change.tab);
     return next;
   });
   useEffect(() => { if (phase === 'setup') homeView(); }, [settings.region, settings.tab, phase, homeView]);
@@ -546,7 +658,7 @@ export default function MapTapScreen() {
             <span data-testid="map-tap-prompt-subtitle">{prompt.subtitle}</span>
           </div>
         ) : (
-          <div className="map-tap__prompt map-tap__prompt--idle"><b>{tabInfo.icon} Map Tap</b><span>{tabInfo.label} · {settings.category === MIXED ? 'Mixed' : categories.find(entry => entry.id === settings.category)?.label}</span></div>
+          <div className="map-tap__prompt map-tap__prompt--idle"><b>{tabInfo.icon} Map Tap</b><span>{tabInfo.label} · {settings.category === MIXED ? 'Mixed' : settings.category === GEOGRAPHY ? 'Geography' : categories.find(entry => entry.id === settings.category)?.label}</span></div>
         )}
         <div className="map-tap__stats">
           <span><small>Round</small><b data-testid="map-tap-progress">{phase === 'setup' ? '–' : `${Math.min(roundInfo.answered + (phase === 'question' ? 1 : 0), roundInfo.length)}/${roundInfo.length}`}</b></span>
@@ -569,7 +681,7 @@ export default function MapTapScreen() {
         <div className="map-tap__zoom">
           <button type="button" onClick={() => zoomBy(1.6)} aria-label="Zoom in" data-testid="map-tap-zoom-in">+</button>
           <button type="button" onClick={() => zoomBy(1 / 1.6)} aria-label="Zoom out" data-testid="map-tap-zoom-out">−</button>
-          <button type="button" onClick={homeView} aria-label="Show the whole map" data-testid="map-tap-zoom-home">⤢</button>
+          <button type="button" onClick={() => homeView()} aria-label={loaded?.globe ? 'Show the whole globe' : 'Show the whole map'} data-testid="map-tap-zoom-home">⤢</button>
         </div>
 
         {feedback && phase === 'reveal' && !isPaused && (
@@ -592,6 +704,9 @@ export default function MapTapScreen() {
               ))}
             </div>
             <div className="map-tap__choices" data-testid="map-tap-categories">
+              {hasGeographyMode(settings.tab) && (
+                <button type="button" className={settings.category === GEOGRAPHY ? 'is-selected' : ''} onClick={() => changeSettings({ category: GEOGRAPHY })} data-testid="map-tap-category-geography">🧭 Geography</button>
+              )}
               <button type="button" className={settings.category === MIXED ? 'is-selected' : ''} onClick={() => changeSettings({ category: MIXED })} data-testid="map-tap-category-mixed">🎲 Mixed</button>
               {categories.map(entry => (
                 <button key={entry.id} type="button" className={settings.category === entry.id ? 'is-selected' : ''} onClick={() => changeSettings({ category: entry.id })}
@@ -614,7 +729,8 @@ export default function MapTapScreen() {
               <button type="button" className="map-tap__button map-tap__button--primary map-tap__start" onClick={startRound} disabled={!loaded} data-testid="map-tap-start">Start · {ROUND_LENGTH} places</button>
             </div>
             <p className="map-tap__note">{settings.tab === 'india' ? 'Official map of India: Jammu & Kashmir and Ladakh include PoK, Gilgit-Baltistan and Aksai Chin. ' : ''}
-              {isCoarsePointer() ? 'Pinch to zoom, drag to move, tap to answer.' : 'Scroll or +/− to zoom, drag to move, click to answer.'}</p>
+              {settings.tab === 'world' ? (isCoarsePointer() ? 'Drag to spin the globe, pinch to zoom, tap to answer.' : 'Drag to spin the globe, scroll or +/− to zoom, click to answer.')
+                : isCoarsePointer() ? 'Pinch to zoom, drag to move, tap to answer.' : 'Scroll or +/− to zoom, drag to move, click to answer.'}</p>
           </div>
         )}
 

@@ -6,7 +6,7 @@ import { Layer, type MapTap, TargetKind, type TargetKindName, type ToleranceSett
 import { INDIA_CAPITALS, INDIA_CITIES, INDIA_HISTORY, INDIA_LAKES, INDIA_MONUMENTS, INDIA_PEAKS, INDIA_RANGE_NAMES, INDIA_RIVER_NAMES, INDIA_STATES, INDIA_WATER_NAMES } from './indiaPlaces';
 import type { AreaShape, EncodedRing, IndiaMap, WorldMap, WorldNature } from './mapData';
 import { WORLD_MOUNTAINS, WORLD_RIVER_NAMES, WORLD_VOLCANOES, WORLD_WATER_NAMES } from './naturePlaces';
-import { ALL_REGIONS, type PointPlace, QUIZ_COUNTRIES, type Tier, WORLD_CAPITALS, WORLD_CITIES, WORLD_HISTORY, WORLD_WONDERS } from './worldPlaces';
+import { ALL_REGIONS, type PointPlace, QUIZ_COUNTRIES, REGION_CHOICES, type Tier, WORLD_CAPITALS, WORLD_CITIES, WORLD_HISTORY, WORLD_WONDERS } from './worldPlaces';
 
 export type TabId = 'world' | 'india' | 'nature';
 export const TABS: readonly { id: TabId; label: string; icon: string }[] = [
@@ -260,9 +260,31 @@ export function buildTabModel(tab: TabId, sources: TabSources, engine: MapTap): 
   return { tab, shapes, landCount, prompts, neighbours, relief, width, height, regionBounds, islandDots };
 }
 
-/** The category mask for a category id ('mixed' = every category of the tab). */
+/** The "Geography" mode (World and India): every category except History. */
+export const GEOGRAPHY = 'geography';
+const GEOGRAPHY_CATEGORIES: Partial<Record<TabId, readonly string[]>> = {
+  world: ['countries', 'capitals', 'cities', 'wonders'],
+  india: ['states', 'capitals', 'cities', 'mountains', 'rivers', 'waters', 'monuments'],
+};
+export const hasGeographyMode = (tab: TabId) => GEOGRAPHY_CATEGORIES[tab] !== undefined;
+/** What a tab opens on when nothing is saved: Geography where there is one, else Mixed. */
+export const defaultCategory = (tab: TabId) => (hasGeographyMode(tab) ? GEOGRAPHY : MIXED);
+
+export interface MapTapSettings { tab: TabId; category: string; region: string; hard: boolean }
+
+/** Settings from whatever was stored; anything unknown falls back to the defaults (World · Geography · whole world · Easy). */
+export function parseSettings(stored: unknown): MapTapSettings {
+  const data = (typeof stored === 'object' && stored !== null ? stored : {}) as Partial<MapTapSettings>;
+  const tab = TABS.some(entry => entry.id === data.tab) ? data.tab! : 'world';
+  const known = data.category === MIXED || (data.category === GEOGRAPHY && hasGeographyMode(tab)) || CATEGORIES[tab].some(entry => entry.id === data.category);
+  const region = REGION_CHOICES.some(entry => entry.id === data.region) ? data.region! : 'world';
+  return { tab, category: known ? data.category! : defaultCategory(tab), region, hard: data.hard === true };
+}
+
+/** The category mask for a category id: 'mixed' = every category of the tab, 'geography' = every category except History. */
 export function categoryMask(tab: TabId, categoryId: string): number {
   if (categoryId === MIXED) return (1 << CATEGORIES[tab].length) - 1;
+  if (categoryId === GEOGRAPHY) return CATEGORIES[tab].reduce((mask, category, index) => (GEOGRAPHY_CATEGORIES[tab]?.includes(category.id) ? mask | (1 << index) : mask), 0);
   const index = CATEGORIES[tab].findIndex(category => category.id === categoryId);
   return index < 0 ? 0 : 1 << index;
 }
