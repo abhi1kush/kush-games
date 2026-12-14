@@ -7,7 +7,10 @@
 //   the summary lists the missed places, the best score is saved,
 // - World (Mixed, Capitals, Wonders, History), India (Mixed, States, Mountains, History) and Nature (Mixed, Rivers) rounds,
 // - zoom buttons and wheel zoom, a round restored PAUSED after a reload,
+// - Quit (the in-round button, labelled Settings elsewhere) ends the round and returns to the setup screen on every tab, saves no best
+//   score and clears the saved round, so a reload stays on the setup screen with the same tab and mode,
 // - screenshots: map-tap-globe-*.png (desktop, phone, summary, India's north and the antimeridian seen on the globe), map-tap-india-*.png
+const slotShot = (tab) => tab === "world" || tab === "india";
 //   (incl. the northern border), map-tap-nature-*.png.
 // Usage: node e2e/map-tap.mjs [siteUrl] [screenshotDirectory]
 import { mkdirSync } from 'node:fs';
@@ -376,7 +379,83 @@ const browser = await chromium.launch({ executablePath: chromePath, args: ['--us
   await tapAt(page, await hook(page, 'answerClientPoint()'), false);
   check(await waitFor(async () => await page.getByTestId('map-tap-feedback').getAttribute('data-correct').catch(() => null) === 'true'), 'desktop: the resumed globe round judges taps');
   check(await noOverflow(page), 'desktop: no horizontal overflow');
+  await quitChecks(page, 'desktop', false);
   await context.close();
+}
+
+/** Quit: the in-round button ends the round and returns to the setup screen (the menu) without saving a best score or the round. */
+async function quitChecks(page, label, isTouch) {
+  const phase = () => hook(page, 'phase()');
+  const stored = key => page.evaluate(storageKey => localStorage.getItem(storageKey), key);
+  const press = async locator => { if (isTouch) await locator.tap(); else await locator.click(); };
+  const quit = page.getByTestId('map-tap-settings');
+  const selected = async testId => (await page.getByTestId(testId).getAttribute('class') ?? '').includes('is-selected');
+  for (const [tab, category] of [['world', 'geography'], ['india', 'states'], ['nature', 'rivers']]) {
+    const name = `${label} ${tab}`;
+    if (await phase() !== 'setup') await press(page.getByTestId('map-tap-settings'));
+    await waitFor(async () => await phase() === 'setup');
+    await choose(page, tab, category);
+    await press(page.getByTestId('map-tap-start'));
+    check(await waitFor(async () => await phase() === 'question'), `${name}: a round starts`);
+    await page.waitForTimeout(300);
+    check((await quit.innerText()).trim() === '✕ Quit' && await quit.isVisible(), `${name}: the in-round button reads "✕ Quit" (${(await quit.innerText()).trim()})`);
+    // answer two places right, then quit during the reveal of the second
+    for (let slot = 0; slot < 2; slot++) {
+      await waitFor(async () => await phase() === 'question');
+      await page.waitForTimeout(150);
+      await tapAt(page, await hook(page, 'answerClientPoint()'), isTouch);
+      await waitFor(async () => await phase() === 'reveal');
+      if (slot === 0) await press(page.getByTestId('map-tap-next'));
+    }
+    const score = await hook(page, 'score()');
+    check(score > 0 && await phase() === 'reveal', `${name}: two answers in, on the reveal, score ${score}`);
+    check((await quit.innerText()).trim() === '✕ Quit', `${name}: Quit is shown during the reveal`);
+    const bestBefore = await stored('kush-games-map-tap-best');
+    const savedBefore = await stored('kush-games:map-tap:save:v1');
+    if (slotShot(tab)) await shot(page, `map-tap-quit-${label}-${tab}-reveal`);
+    // layout: Quit is on screen, big enough for a thumb, and clear of the zoom controls
+    const quitBox = await quit.boundingBox(), zoomBox = await page.locator('.map-tap__zoom').boundingBox();
+    const viewport = page.viewportSize();
+    const overlaps = quitBox && zoomBox && quitBox.x < zoomBox.x + zoomBox.width && zoomBox.x < quitBox.x + quitBox.width && quitBox.y < zoomBox.y + zoomBox.height && zoomBox.y < quitBox.y + quitBox.height;
+    check(quitBox && quitBox.x >= 0 && quitBox.y >= 0 && quitBox.x + quitBox.width <= viewport.width && quitBox.height >= 26 && !overlaps,
+      `${name}: Quit is on screen, ${Math.round(quitBox?.height ?? 0)} px tall, and clear of the zoom controls`);
+    await press(quit);
+    check(await waitFor(async () => await phase() === 'setup'), `${name}: Quit during the reveal goes back to the setup screen`);
+    check(await page.getByTestId('map-tap-setup').isVisible(), `${name}: the setup screen (menu) is shown`);
+    check(await page.getByTestId('map-tap').getAttribute('data-tab') === tab && await selected(`map-tap-tab-${tab}`) && await selected(`map-tap-category-${category}`), `${name}: the menu keeps the ${tab} tab and ${category} mode`);
+    check((await quit.innerText()).trim() === 'Settings', `${name}: on the menu the button is "Settings" again (disabled)`);
+    check(await stored('kush-games-map-tap-best') === bestBefore, `${name}: quitting saves no best score`);
+    check(await stored('kush-games:map-tap:save:v1') === null, `${name}: quitting clears the saved round (was ${savedBefore ? 'saved' : 'not saved'})`);
+    if (slotShot(tab)) await shot(page, `map-tap-quit-${label}-${tab}-menu`);
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForSelector('[data-testid=map-tap-setup]');
+    await page.waitForTimeout(1500);
+    check(await phase() === 'setup' && !(await page.getByTestId('map-tap-restored').isVisible().catch(() => false)), `${name}: a reload after Quit does not restore the round`);
+    check(await page.getByTestId('map-tap').getAttribute('data-tab') === tab && await selected(`map-tap-category-${category}`), `${name}: after the reload the menu still shows the ${tab} tab and ${category} mode`);
+  }
+  // quit during a question, and while paused
+  await choose(page, 'world', 'capitals');
+  await press(page.getByTestId('map-tap-start'));
+  await waitFor(async () => await phase() === 'question');
+  await page.waitForTimeout(200);
+  await tapAt(page, await hook(page, 'answerClientPoint()'), isTouch);
+  await waitFor(async () => await phase() === 'reveal');
+  await press(page.getByTestId('map-tap-next'));
+  await waitFor(async () => await phase() === 'question');
+  await press(quit);
+  check(await waitFor(async () => await phase() === 'setup'), `${label} world: Quit during a question goes back to the setup screen`);
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForSelector('[data-testid=map-tap-setup]');
+  await page.waitForTimeout(1200);
+  check(await phase() === 'setup', `${label} world: no restore after quitting during a question`);
+  await choose(page, 'india', 'mixed');
+  await press(page.getByTestId('map-tap-start'));
+  await waitFor(async () => await phase() === 'question');
+  await press(page.getByTestId('map-tap-pause'));
+  check(await page.getByTestId('map-tap').getAttribute('data-paused') === 'true' && (await quit.innerText()).trim() === '✕ Quit', `${label} india: Quit is available while paused`);
+  await press(quit);
+  check(await waitFor(async () => await phase() === 'setup') && await page.getByTestId('map-tap').getAttribute('data-paused') === 'false', `${label} india: Quit while paused goes back to the setup screen`);
+  await shot(page, `map-tap-quit-${label}-menu`);
 }
 
 // ---------- Phone (Android portrait) ----------
@@ -422,6 +501,7 @@ const browser = await chromium.launch({ executablePath: chromePath, args: ['--us
   await page.waitForTimeout(200);
   const viewAfter = await hook(page, 'view()');
   check((viewAfter.left !== viewBefore.left || viewAfter.top !== viewBefore.top) && await hook(page, 'phase()') === 'question', `phone: a touch drag moves the map and is not an answer (${JSON.stringify(viewBefore)} → ${JSON.stringify(viewAfter)})`);
+  await quitChecks(page, 'phone', true);
   await context.close();
 }
 

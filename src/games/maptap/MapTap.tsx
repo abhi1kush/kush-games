@@ -668,7 +668,9 @@ export default function MapTapScreen() {
         </div>
         <div className="map-tap__buttons">
           <button type="button" className="map-tap__button" onClick={togglePause} disabled={phase !== 'question' && phase !== 'reveal'} data-testid="map-tap-pause">{isPaused ? 'Resume' : 'Pause'}</button>
-          <button type="button" className="map-tap__button" onClick={backToSetup} disabled={phase === 'setup'} data-testid="map-tap-settings">Settings</button>
+          {phase === 'question' || phase === 'reveal'
+            ? <button type="button" className="map-tap__button map-tap__button--quit" onClick={backToSetup} aria-label="Quit this round and go back to the menu" data-testid="map-tap-settings">✕ Quit</button>
+            : <button type="button" className="map-tap__button" onClick={backToSetup} disabled={phase === 'setup'} data-testid="map-tap-settings">Settings</button>}
           <MuteButton isMuted={isMuted} onToggle={toggleMute} className="map-tap__mute" />
         </div>
       </div>
